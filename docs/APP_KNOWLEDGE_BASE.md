@@ -166,6 +166,10 @@ day. Selecting or creating an exercise opens its set log.
 Workout → Save Export. In Gym use Настройки → Импорт → Выбрать CSV and confirm the preview.
 The system document picker grants access to the selected workout CSV. FFF reads
 it locally, validates it before writing, and merges it in one Room transaction.
+Some FitNotes workout exports leave commas in exercise names unquoted. For
+weight-based rows FFF can reconstruct the name when the shifted weight/unit
+and exactly one category found in intact rows identify the field boundaries.
+Ambiguous extra columns produce a record-specific error before any DB writes.
 The CSV represents workout history. FitNotes routines, measurements and native
 `.fitnotes` backups are outside this format. A successful import opens the most
 recent imported workout. An import key combines the row values with their

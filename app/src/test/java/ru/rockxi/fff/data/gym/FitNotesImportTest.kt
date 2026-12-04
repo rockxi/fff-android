@@ -87,6 +87,28 @@ class FitNotesImportTest {
         }
     }
 
+    @Test fun unquotedExerciseCommasPreserveNamesOrderAndImportKeys() {
+        val raw = "2024-01-02,Жим, узкий, сидя,Руки,25.0,kgs,8,,,,"
+        val quoted = raw.replace("Жим, узкий, сидя", "\"Жим, узкий, сидя\"")
+        val categoryExample = "2024-01-03,Сгибание,Руки,15,kgs,10,,,,"
+        fun read(line: String) = FitNotesCsv.read(listOf(header, line, line, categoryExample).joinToString("\n").byteInputStream())
+        val rows = read(raw)
+        assertEquals(read(quoted), rows)
+        assertEquals("Жим, узкий, сидя", rows.first().values.exercise)
+        assertNotEquals(rows[0].key, rows[1].key)
+    }
+
+    @Test fun ambiguousTextBoundariesAndUnrelatedExtraColumnsAreRejected() {
+        val examples = listOf(header,
+            "2024-01-01,X,Arms,5,kgs,8,,,,",
+            "2024-01-01,Y,\"Upper,Arms\",5,kgs,8,,,,")
+        for (invalid in listOf("2024-01-02,X,Upper,Arms,5,kgs,8,,,,",
+            "2024-01-02,X,Arms,5,kgs,8,,,,one,two")) {
+            val error = runCatching { FitNotesCsv.read((examples + invalid).joinToString("\n").byteInputStream()) }.exceptionOrNull()
+            assertTrue(error?.message.orEmpty().contains("записи 4"))
+        }
+    }
+
     @Test fun olderWeightHeaderAndQuotedNames() {
         val old = "Date,Exercise,Category,Weight (kgs),Reps,Distance,Distance Unit,Time,Comment\n" +
             "2020-01-03,\"Bench, flat\",Chest,72.5,8,,,,"

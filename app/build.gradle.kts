@@ -24,8 +24,8 @@ android {
         applicationId = "ru.rockxi.fff"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.16.1"
+        versionCode = 31
+        versionName = "0.17.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -68,6 +68,7 @@ ksp {
 }
 
 dependencies {
+    implementation("org.apache.commons:commons-csv:1.10.0")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.compose.material3:material3")

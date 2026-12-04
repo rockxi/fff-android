@@ -7,6 +7,53 @@ import java.time.YearMonth
 internal class GymRepository(private val database: GymDatabase) {
     private val dao = database.gymDao()
 
+    suspend fun daySets(date: LocalDate) = dao.sets(date.toString())
+
+    suspend fun exportFitNotes(output: java.io.OutputStream): Int {
+        val rows = dao.csvSets()
+        FitNotesCsv.write(rows, output)
+        return rows.size
+    }
+
+    suspend fun importFitNotes(rows: List<FitNotesRow>): Int = database.withTransaction {
+        val known = mutableSetOf<String>()
+        val keys = FitNotesKeys()
+        for (existing in dao.csvSets()) {
+            existing.entry.importKey?.let(known::add)
+            known.add(keys.next(existing.values()))
+        }
+        val categories = dao.categories().associate { it.name to it.id }.toMutableMap()
+        val exercises = dao.exercises().associate { (it.categoryId to it.name) to it.id }.toMutableMap()
+        val days = mutableSetOf<String>()
+        var added = 0
+        for (record in rows) {
+            if (!known.add(record.key)) continue
+            val row = record.values
+            val category = categories.getOrPut(row.category) { createCategory(row.category) }
+            val exercise = exercises.getOrPut(category to row.exercise) { createExercise(category, row.exercise) }
+            val day = row.date.toString()
+            if (days.add(day)) dao.insertWorkoutDay(GymWorkoutDayEntity(day))
+            val strength = (row.grams ?: 0) > 0 && row.reps > 0 && row.distance == null && row.duration == null
+            val bodyWeight = strength && (row.comment == FitNotesCsv.bodyMarker || row.comment?.startsWith(FitNotesCsv.bodyMarker + "\n") == true)
+            val comment = if (bodyWeight) row.comment?.removePrefix(FitNotesCsv.bodyMarker)?.removePrefix("\n")?.ifEmpty { null }
+                else row.comment?.removePrefix(FitNotesCsv.commentMarker + "\n")
+            dao.insertSet(GymSetEntity(
+                exerciseId = exercise, localDate = day, repetitions = row.reps,
+                mode = when {
+                    bodyWeight -> GymSetMode.BODY_WEIGHT
+                    strength -> GymSetMode.EXTERNAL_WEIGHT
+                    else -> GymSetMode.METRICS
+                },
+                bodyWeightGrams = if (bodyWeight) row.grams else null,
+                weightGrams = if (bodyWeight) null else row.grams, distance = row.distance, distanceUnit = row.distanceUnit,
+                duration = row.duration, comment = comment, importKey = record.key,
+                createdAt = row.date.toEpochDay() * 86_400_000L + record.position,
+            ))
+            added++
+        }
+        added
+    }
+
     suspend fun categories(): List<GymCategoryEntity> = dao.categories()
 
     suspend fun createCategory(name: String, position: Int = Int.MAX_VALUE): Long {
@@ -74,6 +121,14 @@ internal class GymRepository(private val database: GymDatabase) {
     suspend fun updateBodyWeightSet(id: Long, exerciseId: Long, date: LocalDate, repetitions: Int, bodyWeightGrams: Long) =
         updateSet(id, exerciseId, date, repetitions, GymSetMode.BODY_WEIGHT, null, bodyWeightGrams)
 
+    suspend fun saveMetrics(set: GymSetEntity) = database.withTransaction {
+        require(set.mode == GymSetMode.METRICS && set.repetitions >= 0)
+        ensureWorkoutDay(LocalDate.parse(set.localDate))
+        if (set.id == 0L) dao.insertSet(set)
+        else require(dao.updateMetrics(set) == 1) { "Подход не найден" }
+        Unit
+    }
+
     suspend fun deleteSet(id: Long) {
         require(dao.deleteSet(id) == 1) { "Подход не найден" }
     }
@@ -133,6 +188,7 @@ internal class GymRepository(private val database: GymDatabase) {
         require(repetitions > 0) { "Количество повторений должно быть больше нуля" }
         when (mode) {
             GymSetMode.EXTERNAL_WEIGHT -> require(weight != null && weight > 0 && bodyWeight == null) { "Укажите вес упражнения" }
+            GymSetMode.METRICS -> error("Этот формат записывается через импорт")
             GymSetMode.BODY_WEIGHT -> require(bodyWeight != null && bodyWeight > 0 && weight == null) { "Укажите собственный вес" }
         }
     }

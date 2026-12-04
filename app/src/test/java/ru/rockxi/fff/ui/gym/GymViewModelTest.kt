@@ -318,6 +318,10 @@ private class FakeGymStore : GymStore {
     var addCalls=0; var createCalls=0; var deleteExerciseCalls=0; var ensureDayCalls=0; var historyCalls=0; var failNextAdd=false; var delayExerciseTwoSets=false; var delayHistory=false; var failHistory=false
     val exerciseTwoGate=CompletableDeferred<Unit>()
     val historyGate=CompletableDeferred<Unit>()
+    override suspend fun saveMetrics(set: GymSetEntity) { allSets += set }
+    override suspend fun exportFitNotes(output: java.io.OutputStream) = allSets.size
+    override suspend fun importFitNotes(rows: List<FitNotesRow>): Int = rows.size
+    override suspend fun daySets(date: LocalDate): List<GymSetEntity> = allSets.filter { it.localDate == date.toString() }
     override suspend fun categories() = listOf(category)
     override suspend fun exercises():List<GymExerciseEntity> = exerciseList.toList()
     override suspend fun createExercise(categoryId: Long, name: String):Long { createCalls++; exerciseList.removeAll { it.id==2L }; exerciseList += GymExerciseEntity(2,categoryId,name); return 2L }

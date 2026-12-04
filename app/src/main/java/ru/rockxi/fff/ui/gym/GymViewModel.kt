@@ -21,6 +21,10 @@ import kotlinx.coroutines.withContext
 import ru.rockxi.fff.data.gym.*
 
 internal interface GymStore {
+    suspend fun saveMetrics(set: GymSetEntity)
+    suspend fun exportFitNotes(output: java.io.OutputStream): Int
+    suspend fun importFitNotes(rows: List<FitNotesRow>): Int
+    suspend fun daySets(date: LocalDate): List<GymSetEntity>
     suspend fun categories(): List<GymCategoryEntity>
     suspend fun exercises(): List<GymExerciseEntity>
     suspend fun createExercise(categoryId: Long, name: String): Long
@@ -39,6 +43,10 @@ internal interface GymStore {
 }
 
 internal class RepositoryGymStore(private val repository: GymRepository) : GymStore {
+    override suspend fun saveMetrics(set: GymSetEntity) = repository.saveMetrics(set)
+    override suspend fun exportFitNotes(output: java.io.OutputStream) = repository.exportFitNotes(output)
+    override suspend fun importFitNotes(rows: List<FitNotesRow>) = repository.importFitNotes(rows)
+    override suspend fun daySets(date: LocalDate) = repository.daySets(date)
     override suspend fun categories() = repository.categories()
     override suspend fun exercises() = repository.exercises()
     override suspend fun createExercise(categoryId: Long, name: String) = repository.createExercise(categoryId, name)
@@ -68,6 +76,10 @@ internal data class GymState(
     val categories: List<GymCategoryEntity> = emptyList(),
     val exercises: List<GymExerciseEntity> = emptyList(),
     val summary: List<GymDayExerciseSummary> = emptyList(),
+    val daySets: Map<Long, List<GymSetEntity>> = emptyMap(),
+    val importPreview: List<FitNotesRow>? = null,
+    val exportedSets: Int? = null,
+    val importMessage: String? = null,
     val selectedExercise: GymExerciseEntity? = null,
     val sets: List<GymSetWithRecord> = emptyList(),
     /** Complete selected-exercise history, newest first, including the selected date. */
@@ -125,7 +137,7 @@ internal fun validateGymSet(weight: String, repetitions: String): SetValidation 
 internal fun formatWeight(grams: Long): String = if (grams % 1000L == 0L) "${grams / 1000} кг" else "${BigDecimal(grams).divide(BigDecimal(1000)).stripTrailingZeros().toPlainString()} кг"
 internal data class GymSetDraft(val mode: GymSetMode, val weight: String, val repetitions: String)
 internal fun gymSetDraft(current: GymSetEntity?, latest: GymSetEntity?): GymSetDraft {
-    val source = current ?: latest
+    val source = (current ?: latest)?.takeIf { it.mode != GymSetMode.METRICS }
     return GymSetDraft(
         mode = source?.mode ?: GymSetMode.EXTERNAL_WEIGHT,
         weight = source?.let { formatWeight(it.weightGrams ?: requireNotNull(it.bodyWeightGrams)).removeSuffix(" кг") }.orEmpty(),
@@ -134,6 +146,12 @@ internal fun gymSetDraft(current: GymSetEntity?, latest: GymSetEntity?): GymSetD
 }
 internal fun setWeightLabel(set: GymSetEntity): String = when (set.mode) {
     GymSetMode.EXTERNAL_WEIGHT -> formatWeight(requireNotNull(set.weightGrams))
+    GymSetMode.METRICS -> listOfNotNull(
+        set.weightGrams?.let(::formatWeight),
+        set.distance?.let { listOfNotNull(it, set.distanceUnit).joinToString(" ") },
+        set.duration,
+        if (set.repetitions > 0) "${set.repetitions} повт." else null,
+    ).joinToString(" · ").ifBlank { "Заметка" }
     GymSetMode.BODY_WEIGHT -> "Свой вес · ${formatWeight(requireNotNull(set.bodyWeightGrams))}"
 }
 
@@ -148,12 +166,39 @@ internal class GymViewModel(
     val state = mutable.asStateFlow()
     init { reload() }
 
+    fun exportCsv(open: () -> java.io.OutputStream?) = mutate(
+        block = { requireNotNull(open()) { "Не удалось открыть файл для записи" }.use { store.exportFitNotes(it) } },
+        onSuccess = { mutable.value = mutable.value.copy(exportedSets = it) },
+    )
+
+    fun dismissExport() { mutable.value = mutable.value.copy(exportedSets = null) }
+
+    fun readImport(open: () -> java.io.InputStream?) = mutate(
+        block = { requireNotNull(open()) { "Не удалось открыть выбранный файл" }.use(FitNotesCsv::read) },
+        onSuccess = { mutable.value = mutable.value.copy(importPreview = it) },
+    )
+
+    fun clearError() { mutable.value = mutable.value.copy(error = null) }
+
+    fun cancelImport() { mutable.value = mutable.value.copy(importPreview = null, importMessage = null) }
+
+    fun confirmImport() {
+        val rows = mutable.value.importPreview ?: return
+        mutate(block = {
+            val added = store.importFitNotes(rows)
+            val newest = rows.maxOf { it.date }
+            mutable.value = mutable.value.copy(date = newest, month = YearMonth.from(newest), importPreview = null)
+            reloadNow()
+            "Добавлено записей: $added. Уже в дневнике: ${rows.size - added}."
+        }, onSuccess = { mutable.value = mutable.value.copy(importMessage = it) })
+    }
+
     fun reload() = launch {
         val categories = store.categories(); val exercises = store.exercises(); val summary = store.daySummary(mutable.value.date)
         val activity = store.monthActivity(mutable.value.month)
         val selected = mutable.value.selectedExercise?.let { old -> exercises.firstOrNull { it.id == old.id } }
         val historyVisible = selected != null && mutable.value.historyVisible
-        mutable.value = mutable.value.copy(categories = categories, exercises = exercises, summary = summary,
+        mutable.value = mutable.value.copy(categories = categories, exercises = exercises, summary = summary, daySets = store.daySets(mutable.value.date).groupBy { it.exerciseId },
             selectedExercise = selected, sets = selected?.let { store.sets(it.id, mutable.value.date) }.orEmpty(),
             historySets = if (historyVisible) store.history(selected.id) else emptyList(),
             previousSets = selected?.let { store.previousSets(it.id, mutable.value.date) }.orEmpty(), historyVisible = historyVisible,
@@ -166,7 +211,7 @@ internal class GymViewModel(
         val month = YearMonth.from(date)
         mutable.value = mutable.value.copy(date = date, month = month, selectedExercise = null, sets = emptyList(),
             historySets = emptyList(), previousSets = emptyList(), historyVisible = false, latestSet = null,
-            summary = store.daySummary(date), monthActivity = store.monthActivity(month), busy = false, error = null)
+            summary = store.daySummary(date), daySets = store.daySets(date).groupBy { it.exerciseId }, monthActivity = store.monthActivity(month), busy = false, error = null)
     }
     fun selectToday() = selectDate(mutable.value.today)
     fun startWorkoutDay() = mutate(block = { store.ensureWorkoutDay(mutable.value.date); reloadNow() })
@@ -227,6 +272,10 @@ internal class GymViewModel(
             reloadNow()
         }, onSuccess = { onDone() })
     }
+    fun saveMetrics(set: GymSetEntity, onDone: () -> Unit) = mutate(
+        block = { store.saveMetrics(set); reloadNow() },
+        onSuccess = { onDone() },
+    )
     fun deleteSet(id: Long, onDone: () -> Unit = {}) = mutate(
         block = { store.deleteSet(id); reloadNow() },
         onSuccess = { onDone() },
@@ -234,7 +283,7 @@ internal class GymViewModel(
     private suspend fun reloadNow() {
         val exercises = store.exercises(); val selected = mutable.value.selectedExercise?.let { s -> exercises.firstOrNull { it.id == s.id } }
         val historyVisible = selected != null && mutable.value.historyVisible
-        mutable.value = mutable.value.copy(exercises = exercises, summary = store.daySummary(mutable.value.date), selectedExercise = selected,
+        mutable.value = mutable.value.copy(categories = store.categories(), daySets = store.daySets(mutable.value.date).groupBy { it.exerciseId }, exercises = exercises, summary = store.daySummary(mutable.value.date), selectedExercise = selected,
             sets = selected?.let { store.sets(it.id, mutable.value.date) }.orEmpty(),
             historySets = if (historyVisible) store.history(selected.id) else emptyList(),
             previousSets = selected?.let { store.previousSets(it.id, mutable.value.date) }.orEmpty(), historyVisible = historyVisible,

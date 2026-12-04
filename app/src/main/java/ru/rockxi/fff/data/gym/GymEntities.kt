@@ -5,7 +5,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-enum class GymSetMode { EXTERNAL_WEIGHT, BODY_WEIGHT }
+enum class GymSetMode { EXTERNAL_WEIGHT, BODY_WEIGHT, METRICS }
 
 @Entity(tableName = "gym_categories", indices = [Index(value = ["name"], unique = true)])
 data class GymCategoryEntity(
@@ -54,7 +54,7 @@ data class GymWorkoutDayEntity(
             onDelete = ForeignKey.RESTRICT,
         ),
     ],
-    indices = [Index("exerciseId"), Index("localDate"), Index(value = ["exerciseId", "repetitions"])],
+    indices = [Index("exerciseId"), Index("localDate"), Index(value = ["exerciseId", "repetitions"]), Index(value = ["importKey"], unique = true)],
 )
 data class GymSetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -68,6 +68,11 @@ data class GymSetEntity(
     /** Athlete's body weight in grams. Set only for [GymSetMode.BODY_WEIGHT]. */
     val bodyWeightGrams: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    val distance: String? = null,
+    val distanceUnit: String? = null,
+    val duration: String? = null,
+    val comment: String? = null,
+    val importKey: String? = null,
 )
 
 data class GymDayExerciseSummary(

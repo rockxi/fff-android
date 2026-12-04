@@ -30,6 +30,11 @@ internal interface GymDao {
     @Query("SELECT COUNT(*) FROM gym_sets WHERE localDate = :localDate") suspend fun workoutDaySetCount(localDate: String): Long
     @Query("DELETE FROM gym_workout_days WHERE localDate = :localDate") suspend fun deleteWorkoutDay(localDate: String): Int
 
+    @Query("""SELECT s.*, c.name AS category, e.name AS exercise FROM gym_sets s
+        JOIN gym_exercises e ON e.id = s.exerciseId JOIN gym_categories c ON c.id = e.categoryId
+        ORDER BY s.localDate, s.createdAt, s.id""")
+    suspend fun csvSets(): List<GymCsvSet>
+
     @Insert suspend fun insertSet(value: GymSetEntity): Long
     @Query("SELECT * FROM gym_sets WHERE id = :id") suspend fun set(id: Long): GymSetEntity?
     @Query("SELECT * FROM gym_sets WHERE exerciseId = :exerciseId AND localDate = :localDate ORDER BY createdAt, id")
@@ -44,12 +49,13 @@ internal interface GymDao {
     suspend fun latestSet(exerciseId: Long): GymSetEntity?
     @Query("UPDATE gym_sets SET exerciseId=:exerciseId, localDate=:localDate, repetitions=:repetitions, mode=:mode, weightGrams=:weightGrams, bodyWeightGrams=:bodyWeightGrams WHERE id=:id")
     suspend fun updateSet(id: Long, exerciseId: Long, localDate: String, repetitions: Int, mode: GymSetMode, weightGrams: Long?, bodyWeightGrams: Long?): Int
+    @androidx.room.Update suspend fun updateMetrics(set: GymSetEntity): Int
     @Query("DELETE FROM gym_sets WHERE id = :id") suspend fun deleteSet(id: Long): Int
     /**
      * Selects the exercise's single all-time record. Effective weight wins first,
      * then repetitions; a completely equal result keeps the earliest persisted set.
      */
-    @Query("""SELECT id FROM gym_sets WHERE exerciseId=:exerciseId
+    @Query("""SELECT id FROM gym_sets WHERE exerciseId=:exerciseId AND mode != 'METRICS'
         ORDER BY CASE WHEN mode='BODY_WEIGHT' THEN bodyWeightGrams ELSE weightGrams END DESC,
         repetitions DESC, createdAt ASC, id ASC LIMIT 1""")
     suspend fun recordSetId(exerciseId: Long): Long?

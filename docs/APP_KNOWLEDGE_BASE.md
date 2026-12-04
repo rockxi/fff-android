@@ -157,9 +157,40 @@ separate application-private `fff-gym.db` database. Version 1 seeds seven
 categories: Грудь, Спина, Плечи, Ноги, Руки, Пресс and Кардио. Exercises belong
 to exactly one category; sets belong to an exercise and a local calendar day.
 
+The day journal opens on today. The date bar steps through adjacent days or opens
+the calendar. Each exercise lists its first three sets inline. Add Exercise opens a full-screen searchable catalog grouped by category, with
+a pinned search field and a create action. Back returns to the selected workout
+day. Selecting or creating an exercise opens its set log.
+
+**FitNotes Android import.** In FitNotes use Settings → Spreadsheet Export →
+Workout → Save Export. In Gym use Настройки → Импорт → Выбрать CSV and confirm the preview.
+The system document picker grants access to the selected workout CSV. FFF reads
+it locally, validates it before writing, and merges it in one Room transaction.
+The CSV represents workout history. FitNotes routines, measurements and native
+`.fitnotes` backups are outside this format. A successful import opens the most
+recent imported workout. An import key combines the row values with their
+occurrence number to preserve intentional identical sets while skipping them
+on repeated or overlapping exports. A changed source row has a new identity
+because FitNotes CSV does not supply stable set IDs.
+
+**FitNotes Android export.** The diary gear opens Настройки. Экспорт uses
+Android’s CreateDocument picker to save all logged sets as a UTF-8 workout CSV,
+ordered by date and within-day insertion order. Each set has one row with the
+FitNotes Date, Exercise, Category, Weight, Weight Unit, Reps, Distance,
+Distance Unit, Time and Comment fields. Weights use kg. FFF preserves body
+weight mode with a marker in Comment. Re-import matches local and previously
+imported sets by value and occurrence. Empty days and unused exercises have no
+set rows in this format.
+
+Schema 2 retains v1 IDs and loads, adds optional distance, unit, duration,
+comment and import key, and supports metric-only sets alongside the two native
+strength modes. Imported weight is normalized to integer grams. Missing weight
+or repetitions stay absent in the UI. Metric-only entries can be viewed,
+repeated, edited and deleted. Gold records apply to weighted strength sets.
+
 Opening Gym Tracker shows today. A workout day can be explicitly started, and
 adding a set also ensures its day exists. Merely browsing a calendar date does
-not create a stored workout day. Sets contain a positive repetition count and
+not create a stored workout day. Native strength sets contain a positive repetition count and
 either a positive equipment weight or an explicitly entered body weight, stored
 as integer grams. These two weight modes are mutually exclusive. Exercises and
 sets can be created, edited and explicitly deleted from the phone UI.
@@ -185,8 +216,8 @@ Gym is local-only and independent from Finance. The versioned Finance JSON
 backup exports only Finance tables and **does not include `fff-gym.db` or Gym
 data**. Platform app-data backup is also disabled explicitly by the manifest
 (`android:allowBackup="false"` and `android:fullBackupContent="false"`), so it
-does not provide a separate Gym backup. Preserving Gym data currently relies on
-keeping the installed application's private data during in-place updates.
+does not provide a separate Gym backup. Use the workout CSV to transfer logged sets. Keeping the installed application's
+private data during in-place updates also preserves empty days and unused exercises.
 
 ## Calorie Tracker
 

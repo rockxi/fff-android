@@ -17,8 +17,11 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.core.LinearEasing
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.NavHost
@@ -44,14 +47,25 @@ fun FffApp() {
     val navController = rememberNavController()
     val context = LocalContext.current
     var origin by remember { mutableStateOf<Offset?>(null) }
-    val progress = remember { Animatable(0f) }
+    var dockX by rememberSaveable { mutableFloatStateOf(0f) }
+    var dockY by rememberSaveable { mutableFloatStateOf(0f) }
+    var closing by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(Animatable(1f)) }
+    val close: () -> Unit = {
+        if (!closing) {
+            origin = Offset(dockX, dockY)
+            closing = true
+        }
+    }
     val layer = rememberGraphicsLayer()
-    LaunchedEffect(origin) {
+    LaunchedEffect(origin, closing) {
         if (origin != null) {
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(500, easing = androidx.compose.animation.core.LinearEasing))
+            val target = if (closing) 0f else 1f
+            val duration = (650 * abs(target - progress.value)).roundToInt()
+            progress.animateTo(target, tween(duration, easing = LinearEasing))
+            if (closing) navController.popBackStack()
             origin = null
-            progress.snapTo(0f)
+            closing = false
         }
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -80,31 +94,41 @@ fun FffApp() {
                 }
             },
             enterTransition = { EnterTransition.None }, exitTransition = { ExitTransition.None },
-            popEnterTransition = { fadeIn(tween(160)) }, popExitTransition = { fadeOut(tween(140)) }) {
+            popEnterTransition = { EnterTransition.None }, popExitTransition = { ExitTransition.None }) {
             composable(Destination.Launcher.route) {
                 LauncherScreen { destination, center ->
                     if (origin == null) {
+                        dockX = center.x
+                        dockY = center.y
+                        progress = Animatable(0f)
                         origin = center
                         navController.navigate(destination.route) { launchSingleTop = true }
                     }
                 }
             }
             composable(Destination.Finance.route) {
-                FinanceScreen(onBack = navController::popBackStack)
+                BackHandler(onBack = close)
+                FinanceScreen(onBack = close)
             }
             composable(Destination.RemoteControl.route) {
-                RemoteScreen(onBack = navController::popBackStack)
+                BackHandler(onBack = close)
+                RemoteScreen(onBack = close)
             }
-            composable(Destination.Harness.route) { HarnessScreen(onBack = navController::popBackStack) }
+            composable(Destination.Harness.route) {
+                BackHandler(onBack = close)
+                HarnessScreen(onBack = close)
+            }
             composable(Destination.Gym.route) {
+                BackHandler(onBack = close)
                 val model: GymViewModel = viewModel(
                     factory = GymViewModel.factory(
                         RepositoryGymStore(GymRepository(GymDatabase.get(context))),
                     ),
                 )
-                GymScreen(viewModel = model, onBack = navController::popBackStack)
+                GymScreen(viewModel = model, onBack = close)
             }
             composable(Destination.Calories.route) {
+                BackHandler(onBack = close)
                 val model: CalorieViewModel = viewModel(
                     factory = CalorieViewModel.factory(
                         RepositoryCalorieStore(CalorieRepository(CalorieDatabase.get(context))),
@@ -112,7 +136,7 @@ fun FffApp() {
                         tokenProvider = { ru.rockxi.fff.data.harness.KeystoreHarnessTokenStore(context).load() },
                     ),
                 )
-                CalorieScreen(viewModel = model, onBack = navController::popBackStack)
+                CalorieScreen(viewModel = model, onBack = close)
             }
         }
     }

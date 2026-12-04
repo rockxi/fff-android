@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 val FffBackground = Color(0xFF080A0E)
+val FffLauncherGraphite = Color(0xFF282B30)
 val FffSurface = Color(0xFF0E1218)
 val FffLine = Color(0xFF202833)
 val FffText = Color(0xFFEDF5F4)

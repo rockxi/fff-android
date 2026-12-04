@@ -57,6 +57,7 @@ import ru.rockxi.fff.model.AppCatalog
 import ru.rockxi.fff.model.FffApplication
 import ru.rockxi.fff.navigation.Destination
 import ru.rockxi.fff.ui.theme.FffLine
+import ru.rockxi.fff.ui.theme.FffLauncherGraphite
 import ru.rockxi.fff.ui.theme.FffMetrics
 import ru.rockxi.fff.ui.theme.FffMint
 import ru.rockxi.fff.ui.theme.FffMuted
@@ -69,7 +70,7 @@ import ru.rockxi.fff.update.UpdateRequests
 fun LauncherScreen(onOpen: (Destination, androidx.compose.ui.geometry.Offset) -> Unit) {
     val uriHandler = LocalUriHandler.current
     Column(
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+        Modifier.fillMaxSize().background(FffLauncherGraphite).statusBarsPadding().navigationBarsPadding()
             .padding(horizontal = FffMetrics.pageGutter),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {

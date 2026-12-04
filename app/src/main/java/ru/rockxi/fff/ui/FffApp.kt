@@ -50,6 +50,7 @@ fun FffApp() {
     var dockX by rememberSaveable { mutableFloatStateOf(0f) }
     var dockY by rememberSaveable { mutableFloatStateOf(0f) }
     var closing by remember { mutableStateOf(false) }
+    var awaitingLauncher by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(Animatable(1f)) }
     val close: () -> Unit = {
         if (!closing) {
@@ -61,17 +62,23 @@ fun FffApp() {
     LaunchedEffect(origin, closing) {
         if (origin != null) {
             val target = if (closing) 0f else 1f
-            val duration = (650 * abs(target - progress.value)).roundToInt()
+            val duration = (500 * abs(target - progress.value)).roundToInt()
             progress.animateTo(target, tween(duration, easing = LinearEasing))
-            if (closing) navController.popBackStack()
-            origin = null
-            closing = false
+            if (closing) {
+                awaitingLauncher = navController.popBackStack()
+            }
+            if (!awaitingLauncher) {
+                origin = null
+                closing = false
+            }
         }
     }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (origin != null) LauncherScreen { _, _ -> }
         NavHost(navController = navController, startDestination = Destination.Launcher.route,
             modifier = Modifier.drawWithContent {
+                // Keep the dock visible while Navigation retires the outgoing frame.
+                if (awaitingLauncher) return@drawWithContent
                 val anchor = origin
                 if (anchor == null) { drawContent(); return@drawWithContent }
                 layer.record { this@drawWithContent.drawContent() }
@@ -96,6 +103,15 @@ fun FffApp() {
             enterTransition = { EnterTransition.None }, exitTransition = { ExitTransition.None },
             popEnterTransition = { EnterTransition.None }, popExitTransition = { ExitTransition.None }) {
             composable(Destination.Launcher.route) {
+                val transitionSettled = transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
+                    transition.targetState == androidx.compose.animation.EnterExitState.Visible
+                LaunchedEffect(awaitingLauncher, transitionSettled) {
+                    if (awaitingLauncher && transitionSettled) {
+                        awaitingLauncher = false
+                        origin = null
+                        closing = false
+                    }
+                }
                 LauncherScreen { destination, center ->
                     if (origin == null) {
                         dockX = center.x

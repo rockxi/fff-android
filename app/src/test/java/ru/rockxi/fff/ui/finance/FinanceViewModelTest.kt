@@ -25,6 +25,16 @@ import java.io.ByteArrayOutputStream
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FinanceViewModelTest {
+    @Test fun accountSelectionIncludesEitherSideOfTransferOnce() {
+        val expense = LedgerEntryEntity(1, EntryKind.EXPENSE, 500, 1)
+        val transfer = LedgerEntryEntity(2, EntryKind.TRANSFER, 200, 1, transferAccountId = 2)
+        val entries = listOf(expense, transfer)
+        assertEquals(entries, entries.forAccounts(null))
+        assertEquals(emptyList<LedgerEntryEntity>(), entries.forAccounts(emptySet()))
+        assertEquals(listOf(transfer), entries.forAccounts(setOf(2)))
+        assertEquals(entries, entries.forAccounts(setOf(1, 2)))
+    }
+
     @Test fun categoryEmojiCatalogHasAtLeastOneHundredDistinctChoices() {
         assertTrue(categoryEmoji.size >= 100)
         assertTrue(categoryEmoji.distinct().size >= 100)
@@ -445,10 +455,10 @@ private class FakeStore : FinanceStore {
         output.writer().use { it.write("backup") }
     }
     override suspend fun restoreBackup(input: java.io.InputStream) { restoredDocument = input.reader().use { it.readText() } }
-    override suspend fun analytics(range: FinanceAnalyticsRange): FinanceAnalyticsReport =
-        FinanceAnalyticsCalculator.calculate(entries, accounts, categories, range)
-    override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format): String =
-        FinanceReportExporter.export(analytics(range), format)
+    override suspend fun analytics(range: FinanceAnalyticsRange, accountIds: Set<Long>?): FinanceAnalyticsReport =
+        FinanceAnalyticsCalculator.calculate(entries.forAccounts(accountIds), accounts, categories, range)
+    override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>?): String =
+        FinanceReportExporter.export(analytics(range, accountIds), format)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long = add(EntryKind.INCOME,accountId,categoryId,null,amountMinor,note)
     override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long = add(EntryKind.EXPENSE,accountId,categoryId,null,amountMinor,note)
     override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long = add(EntryKind.TRANSFER,fromAccountId,null,toAccountId,amountMinor,note)

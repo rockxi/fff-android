@@ -120,9 +120,10 @@ fun FinanceScreen(onBack: () -> Unit) {
                 else -> AnimatedContent(tab, transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) }, label = "finance-tab") { selected -> when(selected) {
                     FinanceTab.OVERVIEW -> Overview(state, onAdd = ::openDialog)
                     FinanceTab.BUDGETS -> if (selectedBudgetId == null) Budgets(state, model::changeMonth, ::openDialog) { selectedBudgetId = it } else BudgetDetails(state, selectedBudgetId!!, { selectedBudgetId = null }, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
-                    FinanceTab.OPERATIONS -> Operations(state, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
+                    FinanceTab.OPERATIONS -> Operations(state, model::selectAccounts, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
                     FinanceTab.ANALYTICS -> FinanceAnalyticsDashboard(
                         state = state,
+                        onAccounts = model::selectAccounts,
                         onPreset = model::selectAnalyticsPreset,
                         onCustom = model::selectAnalyticsRange,
                         onExport = { format ->
@@ -287,7 +288,7 @@ fun FinanceScreen(onBack: () -> Unit) {
     }
 }
 
-@Composable private fun Operations(state: FinanceUiState, onEdit: (LedgerEntryEntity) -> Unit, onDelete: (LedgerEntryEntity) -> Unit) {
+@Composable private fun Operations(state: FinanceUiState, onAccounts: (Set<Long>?) -> Unit, onEdit: (LedgerEntryEntity) -> Unit, onDelete: (LedgerEntryEntity) -> Unit) {
     val zone = remember { java.time.ZoneId.systemDefault() }
     var today by remember(zone) { mutableStateOf(java.time.LocalDate.now(zone)) }
     LaunchedEffect(zone) {
@@ -296,10 +297,14 @@ fun FinanceScreen(onBack: () -> Unit) {
             today = java.time.LocalDate.now(zone)
         }
     }
-    val timeline = remember(state.entries, state.allAccounts, today, zone) { operationsTimeline(state.entries, state.allAccounts, zone, today) }
+    val ids = state.selectedAccountIds
+    val timeline = remember(state.entries, state.allAccounts, ids, today, zone) {
+        operationsTimeline(state.entries.forAccounts(ids), state.allAccounts.filter { ids == null || it.id in ids }, zone, today)
+    }
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 92.dp), verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        item { AccountFilter(state, onAccounts) }
         item(key = "operations-today-title") { SectionTitle("Сегодня") }
         if (timeline.todayExpenseMinorByCurrency.isEmpty()) {
             item(key = "operations-today-empty") { EmptyText("Нет счетов для подсчёта") }
@@ -309,7 +314,7 @@ fun FinanceScreen(onBack: () -> Unit) {
             }
         }
         item(key = "operations-history-title") { SectionTitle("История по дням") }
-        if (timeline.days.isEmpty()) item(key = "operations-empty") { EmptyText("Добавьте первую операцию кнопкой ниже") }
+        if (timeline.days.isEmpty()) item(key = "operations-empty") { EmptyText(if (ids == null) "Добавьте первую операцию кнопкой ниже" else "Нет операций по выбранным счетам") }
         timeline.days.forEach { day ->
             item(key = "operation-day:${day.date}") { DayHeading(day) }
             items(day.entries, key = { financeItemKey("operation-entry", it.id) }) { entry -> EntryRow(entry, state, { onEdit(entry) }, { onDelete(entry) }, showDate = false) }
@@ -561,3 +566,36 @@ internal fun dispatchCategoryChoice(category: CategoryEntity?, onOutOfBudget: ()
 
 private fun formatMoney(minor:Long,currencyCode:String="RUB"):String = runCatching { NumberFormat.getCurrencyInstance(Locale("ru","RU")).apply { currency=Currency.getInstance(currencyCode) }.format(BigDecimal.valueOf(minor,2)) }.getOrElse { "%.2f %s".format(minor/100.0,currencyCode) }
 private fun saturatedMoney(left: Long, right: Long): Long = if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
+
+@Composable
+internal fun AccountFilter(state: FinanceUiState, onSelect: (Set<Long>?) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val accounts = state.allAccounts
+    val ids = state.selectedAccountIds
+    val selected = accounts.filter { ids == null || it.id in ids }
+    val label = when {
+        ids == null -> "Все счета"
+        selected.isEmpty() -> "Счета не выбраны"
+        selected.size == 1 -> selected.first().name
+        else -> "Выбрано счетов: ${selected.size}"
+    }
+    Box {
+        OutlinedButton(onClick = { expanded = true }) { Text("Счета · $label ▾") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("Выбрать все") }, onClick = { onSelect(null) })
+            DropdownMenuItem(text = { Text("Снять выделение") }, onClick = { onSelect(emptySet()) })
+            accounts.forEach { account ->
+                val checked = ids == null || account.id in ids
+                DropdownMenuItem(
+                    text = { Text(account.name + " · " + account.currency + if (account.archived) " · архив" else "") },
+                    leadingIcon = { Checkbox(checked = checked, onCheckedChange = null) },
+                    onClick = {
+                        val current = ids ?: accounts.map { it.id }.toSet()
+                        val next = if (checked) current - account.id else current + account.id
+                        onSelect(if (accounts.all { it.id in next }) null else next)
+                    },
+                )
+            }
+        }
+    }
+}

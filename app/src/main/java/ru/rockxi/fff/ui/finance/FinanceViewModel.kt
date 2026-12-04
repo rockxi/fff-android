@@ -59,8 +59,8 @@ internal interface FinanceStore {
     suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long): Long
     suspend fun exportBackup(output: OutputStream)
     suspend fun restoreBackup(input: InputStream)
-    suspend fun analytics(range: FinanceAnalyticsRange): FinanceAnalyticsReport
-    suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format): String
+    suspend fun analytics(range: FinanceAnalyticsRange, accountIds: Set<Long>? = null): FinanceAnalyticsReport
+    suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>? = null): String
     suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long
     suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long
     suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long
@@ -88,9 +88,9 @@ internal class RepositoryFinanceStore(private val repository: FinanceRepository)
     override suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long) = repository.updateEntry(id, kind, accountId, categoryId, transferAccountId, amountMinor, note, occurredAt)
     override suspend fun exportBackup(output: OutputStream) = repository.exportBackup(output)
     override suspend fun restoreBackup(input: InputStream) = repository.restoreBackup(input)
-    override suspend fun analytics(range: FinanceAnalyticsRange) = repository.analytics(range)
-    override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format) =
-        repository.exportAnalytics(range, format)
+    override suspend fun analytics(range: FinanceAnalyticsRange, accountIds: Set<Long>?) = repository.analytics(range, accountIds = accountIds)
+    override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>?) =
+        repository.exportAnalytics(range, format, accountIds = accountIds)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String) = repository.addIncome(accountId, categoryId, amountMinor, note)
     override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String) = repository.addExpense(accountId, categoryId, amountMinor, note)
     override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String) = repository.transfer(fromAccountId, toAccountId, amountMinor, note)
@@ -113,6 +113,7 @@ internal data class FinanceUiState(
     val error: String? = null,
     val notice: String? = null,
     val backupBusy: Boolean = false,
+    val selectedAccountIds: Set<Long>? = null,
     val analyticsRange: FinanceAnalyticsRange = FinanceAnalyticsRange.currentMonth(),
     val analyticsReport: FinanceAnalyticsReport? = null,
     val analyticsLoading: Boolean = true,
@@ -329,17 +330,24 @@ internal class FinanceViewModel(
         return true
     }
 
+    fun selectAccounts(ids: Set<Long>?) {
+        mutableState.value = mutableState.value.copy(selectedAccountIds = ids)
+        loadAnalytics(mutableState.value.analyticsRange)
+    }
+
     private fun loadAnalytics(range: FinanceAnalyticsRange) {
         analyticsJob?.cancel()
+        val accountIds = mutableState.value.selectedAccountIds
         val generation = ++analyticsGeneration
         mutableState.value = mutableState.value.copy(
             analyticsRange = range,
+            analyticsReport = null,
             analyticsLoading = true,
             error = null,
         )
         analyticsJob = viewModelScope.launch {
             try {
-                val report = withContext(io) { store.analytics(range) }
+                val report = withContext(io) { store.analytics(range, accountIds) }
                 if (generation == analyticsGeneration) {
                     mutableState.value = mutableState.value.copy(analyticsReport = report, analyticsLoading = false)
                 }
@@ -356,12 +364,13 @@ internal class FinanceViewModel(
 
     fun exportAnalytics(format: FinanceReportExporter.Format, done: (String?) -> Unit) {
         if (mutableState.value.analyticsExportBusy) return done(null)
+        val accountIds = mutableState.value.selectedAccountIds
         val range = mutableState.value.analyticsRange
         mutableState.value = mutableState.value.copy(analyticsExportBusy = true, error = null)
         viewModelScope.launch {
             var document: String? = null
             try {
-                document = withContext(io) { store.exportAnalytics(range, format) }
+                document = withContext(io) { store.exportAnalytics(range, format, accountIds) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {

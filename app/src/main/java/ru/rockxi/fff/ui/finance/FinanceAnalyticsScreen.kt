@@ -84,6 +84,7 @@ internal fun parseAnalyticsDate(value: String): LocalDate? = try {
 @Composable
 internal fun FinanceAnalyticsDashboard(
     state: FinanceUiState,
+    onAccounts: (Set<Long>?) -> Unit,
     onPreset: (FinanceAnalyticsPreset) -> Unit,
     onCustom: (LocalDate, LocalDate) -> Boolean,
     onExport: (FinanceReportExporter.Format) -> Unit,
@@ -95,6 +96,7 @@ internal fun FinanceAnalyticsDashboard(
         contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item { AccountFilter(state, onAccounts) }
         item(key = "analytics:range") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Период", fontSize = 18.sp, fontWeight = FontWeight.Bold)

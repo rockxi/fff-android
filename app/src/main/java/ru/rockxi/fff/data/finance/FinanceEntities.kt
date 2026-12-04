@@ -69,3 +69,6 @@ data class LedgerEntryEntity(
     val note: String = "",
     val occurredAt: Long = System.currentTimeMillis(),
 )
+
+internal fun List<LedgerEntryEntity>.forAccounts(ids: Set<Long>?): List<LedgerEntryEntity> =
+    if (ids == null) this else filter { it.accountId in ids || it.transferAccountId in ids }

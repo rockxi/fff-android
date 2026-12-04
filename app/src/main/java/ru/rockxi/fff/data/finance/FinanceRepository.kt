@@ -290,12 +290,13 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         range: FinanceAnalyticsRange? = null,
         zone: ZoneId = ZoneId.systemDefault(),
         clock: Clock = Clock.system(zone),
+        accountIds: Set<Long>? = null,
     ): FinanceAnalyticsReport {
         val resolvedRange = range ?: FinanceAnalyticsRange.currentMonth(java.time.LocalDate.now(clock.withZone(zone)))
         val from = resolvedRange.startInclusive?.atStartOfDay(zone)?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE
         val to = resolvedRange.endInclusive?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.toEpochMilli()?.minus(1) ?: Long.MAX_VALUE
         return FinanceAnalyticsCalculator.calculate(
-            entries = dao.entries(from = from, to = to),
+            entries = dao.entries(from = from, to = to).forAccounts(accountIds),
             accounts = dao.accounts(includeArchived = true),
             categories = dao.categories(CategoryKind.INCOME, true) + dao.categories(CategoryKind.EXPENSE, true),
             requestedRange = resolvedRange,
@@ -309,7 +310,8 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         format: FinanceReportExporter.Format,
         zone: ZoneId = ZoneId.systemDefault(),
         clock: Clock = Clock.system(zone),
-    ): String = FinanceReportExporter.export(analytics(range, zone, clock), format)
+        accountIds: Set<Long>? = null,
+    ): String = FinanceReportExporter.export(analytics(range, zone, clock, accountIds), format)
 
     private fun saturated(values: List<Long>): Long = values.fold(0L) { total, value ->
         if (Long.MAX_VALUE - total < value) Long.MAX_VALUE else total + value

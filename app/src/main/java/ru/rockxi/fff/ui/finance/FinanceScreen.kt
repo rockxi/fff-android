@@ -4,6 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -93,7 +99,18 @@ fun FinanceScreen(onBack: () -> Unit) {
 
     Scaffold(
         containerColor = FffBackground,
-        topBar = { FinanceHeader(onBack) },
+        topBar = {
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад") }
+                if (tab == FinanceTab.OPERATIONS || tab == FinanceTab.ANALYTICS) {
+                    AccountFilter(state, model::selectAccounts)
+                }
+            }
+        },
         floatingActionButton = {
             if (availableEntryKinds(state).isNotEmpty()) ExtendedFloatingActionButton(
                 text = { Text("Операция") }, icon = { Icon(Icons.Rounded.Add, null) },
@@ -120,10 +137,9 @@ fun FinanceScreen(onBack: () -> Unit) {
                 else -> AnimatedContent(tab, transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) }, label = "finance-tab") { selected -> when(selected) {
                     FinanceTab.OVERVIEW -> Overview(state, onAdd = ::openDialog)
                     FinanceTab.BUDGETS -> if (selectedBudgetId == null) Budgets(state, model::changeMonth, ::openDialog) { selectedBudgetId = it } else BudgetDetails(state, selectedBudgetId!!, { selectedBudgetId = null }, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
-                    FinanceTab.OPERATIONS -> Operations(state, model::selectAccounts, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
+                    FinanceTab.OPERATIONS -> Operations(state, { editingEntry = it }) { entry -> deleteRequest = DeleteRequest("Удалить операцию?", "Баланс счетов будет пересчитан. Отменить это действие нельзя.") { model.deleteEntry(entry.id) } }
                     FinanceTab.ANALYTICS -> FinanceAnalyticsDashboard(
                         state = state,
-                        onAccounts = model::selectAccounts,
                         onPreset = model::selectAnalyticsPreset,
                         onCustom = model::selectAnalyticsRange,
                         onExport = { format ->
@@ -263,12 +279,6 @@ fun FinanceScreen(onBack: () -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun FinanceHeader(onBack: () -> Unit) = TopAppBar(
-    title = { Column { Text("Finance", fontWeight = FontWeight.Bold); Text("LOCAL LEDGER", color = FffMint, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp) } },
-    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад") } },
-    colors = TopAppBarDefaults.topAppBarColors(containerColor = FffBackground),
-)
-
 @Composable private fun Overview(state: FinanceUiState, onAdd: (DialogKind) -> Unit) = LazyColumn(
     Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 92.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
 ) {
@@ -288,7 +298,7 @@ fun FinanceScreen(onBack: () -> Unit) {
     }
 }
 
-@Composable private fun Operations(state: FinanceUiState, onAccounts: (Set<Long>?) -> Unit, onEdit: (LedgerEntryEntity) -> Unit, onDelete: (LedgerEntryEntity) -> Unit) {
+@Composable private fun Operations(state: FinanceUiState, onEdit: (LedgerEntryEntity) -> Unit, onDelete: (LedgerEntryEntity) -> Unit) {
     val zone = remember { java.time.ZoneId.systemDefault() }
     var today by remember(zone) { mutableStateOf(java.time.LocalDate.now(zone)) }
     LaunchedEffect(zone) {
@@ -304,7 +314,6 @@ fun FinanceScreen(onBack: () -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp, 14.dp, 14.dp, 92.dp), verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        item { AccountFilter(state, onAccounts) }
         item(key = "operations-today-title") { SectionTitle("Сегодня") }
         if (timeline.todayExpenseMinorByCurrency.isEmpty()) {
             item(key = "operations-today-empty") { EmptyText("Нет счетов для подсчёта") }
@@ -579,22 +588,57 @@ internal fun AccountFilter(state: FinanceUiState, onSelect: (Set<Long>?) -> Unit
         selected.size == 1 -> selected.first().name
         else -> "Выбрано счетов: ${selected.size}"
     }
+    val shape = RoundedCornerShape(14.dp)
+    val offset = with(LocalDensity.current) { 47.dp.roundToPx() }
     Box {
-        OutlinedButton(onClick = { expanded = true }) { Text("Счета · $label ▾") }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("Выбрать все") }, onClick = { onSelect(null) })
-            DropdownMenuItem(text = { Text("Снять выделение") }, onClick = { onSelect(emptySet()) })
-            accounts.forEach { account ->
-                val checked = ids == null || account.id in ids
-                DropdownMenuItem(
-                    text = { Text(account.name + " · " + account.currency + if (account.archived) " · архив" else "") },
-                    leadingIcon = { Checkbox(checked = checked, onCheckedChange = null) },
-                    onClick = {
-                        val current = ids ?: accounts.map { it.id }.toSet()
-                        val next = if (checked) current - account.id else current + account.id
-                        onSelect(if (accounts.all { it.id in next }) null else next)
-                    },
-                )
+        Row(
+            Modifier.widthIn(max = 230.dp).heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { expanded = true }
+                .padding(vertical = 5.dp).background(FffSurface, shape)
+                .border(1.dp, FffLine, shape).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.AccountBalanceWallet, "Фильтр счетов", Modifier.size(17.dp), tint = FffMint)
+            Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), tint = FffMuted)
+        }
+        if (expanded) Popup(
+            alignment = Alignment.TopEnd,
+            offset = IntOffset(0, offset),
+            onDismissRequest = { expanded = false },
+            properties = PopupProperties(focusable = true),
+        ) {
+            Surface(shape = RoundedCornerShape(20.dp), color = FffSurface, contentColor = FffText,
+                shadowElevation = 8.dp, border = androidx.compose.foundation.BorderStroke(1.dp, FffLine)) {
+                Column(Modifier.width(288.dp).padding(14.dp)) {
+                    Text("Счета", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onSelect(null) }) { Text("Выбрать все", fontSize = 13.sp) }
+                        TextButton(onClick = { onSelect(emptySet()) }) { Text("Снять выделение", fontSize = 13.sp) }
+                    }
+                    HorizontalDivider(color = FffLine)
+                    if (accounts.isEmpty()) Text("Пока нет счетов", Modifier.padding(vertical = 12.dp), color = FffMuted)
+                    LazyColumn(Modifier.heightIn(max = 310.dp)) {
+                        items(accounts, key = { it.id }) { account ->
+                            val checked = ids == null || account.id in ids
+                            Row(
+                                Modifier.fillMaxWidth().clip(shape).toggleable(checked, role = Role.Checkbox) {
+                                    val current = ids ?: accounts.map { it.id }.toSet()
+                                    val next = if (checked) current - account.id else current + account.id
+                                    onSelect(if (accounts.all { it.id in next }) null else next)
+                                }.padding(vertical = 9.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(account.currency + if (account.archived) " · архив" else "", fontSize = 12.sp, color = FffMuted)
+                                }
+                                FffSelectionBadge(checked, account.name)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

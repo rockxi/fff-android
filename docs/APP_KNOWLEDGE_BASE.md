@@ -88,7 +88,9 @@ connection state, and never stores OpenAI OAuth credentials. As defense in depth
 Android displays the code/open actions only for an uncredentialed HTTPS URL on
 the exact `auth.openai.com` origin; lookalike suffixes and custom ports fail closed. Status polling is
 bounded and runs only while the Harness screen is visible and authorization is
-pending. A pending or expired challenge can be restarted; restart first completes
+pending. The server obtains the challenge via Codex app-server managed device login.
+Temporary status failures (HTTP 429, server errors, lost connectivity) retry on the
+active screen with the existing challenge and a delay. A pending or expired challenge can be restarted; restart first completes
 server logout and immediately clears the local challenge/model state before it
 requests a new code, so a failed second step remains truthfully disconnected.
 Auth status and command responses are generation-checked so stale requests cannot

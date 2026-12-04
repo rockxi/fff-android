@@ -10,6 +10,7 @@ import java.net.URLEncoder
 import java.net.URL
 
 internal class HarnessUnauthorized:Exception("Требуется повторное подключение")
+internal class HarnessStatusRetry(val waitMillis: Long) : Exception()
 internal enum class ConversationKind { EE, HARNESS }
 internal data class HarnessConversation(val id:String,val kind:ConversationKind,val title:String,val pinned:Boolean,val archived:Boolean,val createdAt:String,val updatedAt:String,val lastMessage:String?)
 internal data class ServerMessage(val id:String,val sequence:Long,val conversationId:String,val role:String,val content:String,val source:String,val authorName:String?,val createdAt:String)
@@ -60,7 +61,36 @@ internal class HttpHarnessApi:HarnessApi{
  override suspend fun logoutCodex(token:String)=HarnessJson.codexAuth(request("DELETE","codex/auth",token=token).second)
  override suspend fun codexModels(token:String)=HarnessJson.models(request("GET","codex/models",token=token).second)
  private fun segment(value:String)=URLEncoder.encode(value,Charsets.UTF_8.name())
- private fun request(method:String,path:String,body:String="",token:String?=null,timeout:Int=10_000):Pair<Int,String>{require(body.toByteArray().size<=MAX_BODY);val c=(URL("$BASE_URL/$path").openConnection() as HttpURLConnection).apply{requestMethod=method;instanceFollowRedirects=false;connectTimeout=10_000;readTimeout=timeout;doOutput=body.isNotEmpty();setRequestProperty("Content-Type","application/json");token?.let{setRequestProperty("Authorization","Bearer $it")}};try{if(body.isNotEmpty())c.outputStream.use{it.write(body.toByteArray())};val status=c.responseCode;val stream=if(status in 200..299)c.inputStream else c.errorStream;val text=stream?.use{String(readBounded(it,c.contentLengthLong,256*1024),Charsets.UTF_8)}?:"{}";if(status==401)throw HarnessUnauthorized();if(status !in 200..299)throw IllegalStateException(runCatching{Json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content}.getOrNull()?:"Ошибка сервера: $status");return status to text}finally{c.disconnect()}}
+ private fun request(method:String,path:String,body:String="",token:String?=null,timeout:Int=10_000):Pair<Int,String>{
+  require(body.toByteArray().size <= MAX_BODY)
+  val connection = (URL("$BASE_URL/$path").openConnection() as HttpURLConnection).apply {
+   requestMethod = method
+   instanceFollowRedirects = false
+   connectTimeout = 10_000
+   readTimeout = timeout
+   doOutput = body.isNotEmpty()
+   setRequestProperty("Content-Type","application/json")
+   token?.let { setRequestProperty("Authorization","Bearer $it") }
+  }
+  try {
+   if (body.isNotEmpty()) connection.outputStream.use { it.write(body.toByteArray()) }
+   val status = connection.responseCode
+   if (path == "codex/auth/status" && (status == 429 || status in 500..599)) {
+    val seconds = connection.getHeaderField("Retry-After")?.toLongOrNull() ?: if (status == 429) 60L else 5L
+    throw HarnessStatusRetry(seconds.coerceIn(1L, 900L) * 1000)
+   }
+   if (status == 401) throw HarnessUnauthorized()
+   val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+   val text = stream?.use { String(readBounded(it,connection.contentLengthLong,256*1024),Charsets.UTF_8) } ?: "{}"
+   if (status !in 200..299) {
+    val message = runCatching { Json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+    throw IllegalStateException(message ?: "Ошибка сервера: $status")
+   }
+   return status to text
+  } finally {
+   connection.disconnect()
+  }
+ }
 }
 
 internal fun readBounded(input:InputStream,contentLength:Long,maxBytes:Int):ByteArray{if(contentLength>maxBytes)throw IllegalStateException("Response too large");val out=ByteArrayOutputStream(minOf(if(contentLength>=0)contentLength.toInt() else 8192,maxBytes));val buffer=ByteArray(8192);var total=0;while(true){val read=input.read(buffer);if(read<0)break;total+=read;if(total>maxBytes)throw IllegalStateException("Response too large");out.write(buffer,0,read)};return out.toByteArray()}

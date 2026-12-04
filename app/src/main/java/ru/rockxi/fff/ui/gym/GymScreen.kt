@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,6 +26,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -171,7 +173,26 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
 ) {
     val enabled = !s.busy
     val dateLabel = s.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+    val onSelect by rememberUpdatedState(select)
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
+            .pointerInput(s.date, enabled) {
+                if (!enabled) return@pointerInput
+                val threshold = 48.dp.toPx()
+                var drag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { drag = 0f },
+                    onHorizontalDrag = { _, delta -> drag += delta },
+                    onDragEnd = {
+                        when {
+                            drag >= threshold -> onSelect(s.date.minusDays(1))
+                            drag <= -threshold -> onSelect(s.date.plusDays(1))
+                        }
+                    },
+                )
+            }
+            .padding(horizontal = 14.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", Modifier.size(20.dp), tint = GymText) }
             Text("Дневник", Modifier.weight(1f), color = GymText, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)

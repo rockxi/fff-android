@@ -158,7 +158,9 @@ categories: Грудь, Спина, Плечи, Ноги, Руки, Пресс a
 to exactly one category; sets belong to an exercise and a local calendar day.
 
 The day journal opens on today. The date bar steps through adjacent days or opens
-the calendar. Each exercise lists its first three sets inline. Add Exercise opens a full-screen searchable catalog grouped by category, with
+the calendar. A horizontal swipe across the diary moves one day on release
+(right for earlier, left for later). Vertical drags scroll the exercise list.
+Each exercise lists its first three sets inline. Add Exercise opens a full-screen searchable catalog grouped by category, with
 a pinned search field and a create action. Back returns to the selected workout
 day. Selecting or creating an exercise opens its set log.
 

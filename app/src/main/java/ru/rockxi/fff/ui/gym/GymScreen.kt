@@ -171,7 +171,7 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
 ) {
     val enabled = !s.busy
     val dateLabel = s.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", Modifier.size(20.dp), tint = GymText) }
             Text("Дневник", Modifier.weight(1f), color = GymText, fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
@@ -198,7 +198,7 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (s.summary.isEmpty()) item {
                 val started = s.monthActivity.any { it.localDate == s.date.toString() }
                 Text(if (started) "Тренировка начата" else "Пока нет упражнений", color = GymText, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold)
@@ -206,7 +206,7 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
                 if (!started) TextButton(start, enabled = enabled) { Text("Отметить день тренировки", color = GymGreen, fontSize = 13.sp) }
             }
             items(s.summary, key = { it.exerciseId }) { exercise ->
-                Column(Modifier.fillMaxWidth().clickable(enabled = enabled) { open(exercise.exerciseId) }.heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 7.dp)) {
+                Column(Modifier.fillMaxWidth().clickable(enabled = enabled) { open(exercise.exerciseId) }.heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(exercise.exerciseName, color = GymText, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
@@ -216,7 +216,7 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
                     }
                     val sets = s.daySets[exercise.exerciseId].orEmpty()
                     sets.take(3).forEachIndexed { index, set ->
-                        Row(Modifier.padding(top = 3.dp)) {
+                        Row(Modifier.padding(top = 4.dp)) {
                             Text((index + 1).toString(), Modifier.width(24.dp), color = GymMuted, fontSize = 13.sp, lineHeight = 18.sp)
                             Text(setSummary(set), color = GymText, fontSize = 14.sp, lineHeight = 18.sp)
                         }

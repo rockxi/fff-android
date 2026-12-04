@@ -375,3 +375,5 @@ update channel.
 - For releases, verify tag/commit signatures, APK metadata, checksum and signer continuity.
 
 In Harness, the conversation header overflow opens **Данные миниаппов**. Grants are stored per conversation and default off. Finance supplies the selected report, Gym and Calories supply today’s summaries, and Remote supplies host names. The backend gates Finance and Remote agent tools for each scoped request. Changing grants discards the pending retry snapshot.
+
+While a Harness message is in flight, its device polls the authenticated progress endpoint with the conversation and client-message IDs. Labels describe observable actions and omit arguments and tool results. The latest turn’s final steps can be expanded until another turn starts or the user leaves the conversation. Assistant messages render CommonMark locally with Markwon; only HTTP(S) links open externally.

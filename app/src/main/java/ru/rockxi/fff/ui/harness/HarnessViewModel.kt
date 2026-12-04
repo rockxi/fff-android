@@ -9,7 +9,7 @@ import java.util.UUID
 
 internal sealed interface HarnessPhase{data object Unpaired:HarnessPhase;data object Paired:HarnessPhase;data object Revoking:HarnessPhase}
 internal data class HarnessFinanceExport(val id:Long,val format:FinanceReportExporter.Format,val content:String,val fileName:String,val mimeType:String)
-internal data class HarnessState(val phase:HarnessPhase=HarnessPhase.Unpaired,val conversations:List<HarnessConversation> = emptyList(),val selected:HarnessConversation?=null,val messages:List<ServerMessage> = emptyList(),val draft:String="",val nextBefore:Long?=null,val loading:Boolean=false,val loadingOlder:Boolean=false,val sending:Boolean=false,val error:String?=null,val retryText:String?=null,val composerError:String?=null,val showArchived:Boolean=false,val prependedCount:Int=0,val codexAuth:CodexAuth=CodexAuth(CodexAuthState.UNKNOWN),val codexModels:List<String> = emptyList(),val provider:HarnessProvider=HarnessProvider.AGENT,val selectedModel:String?=null,val codexBusy:Boolean=false,val sources:Set<String> = emptySet(),val financeEnabled:Boolean=false,val financeRange:FinanceAnalyticsRange=FinanceAnalyticsRange.currentMonth(),val financeRangeLabel:String="Текущий месяц",val financeBusy:Boolean=false,val financeExport:HarnessFinanceExport?=null)
+internal data class HarnessState(val phase:HarnessPhase=HarnessPhase.Unpaired,val conversations:List<HarnessConversation> = emptyList(),val selected:HarnessConversation?=null,val messages:List<ServerMessage> = emptyList(),val draft:String="",val nextBefore:Long?=null,val loading:Boolean=false,val loadingOlder:Boolean=false,val sending:Boolean=false,val steps:List<String> = emptyList(),val stepsAnswerId:String?=null,val error:String?=null,val retryText:String?=null,val composerError:String?=null,val showArchived:Boolean=false,val prependedCount:Int=0,val codexAuth:CodexAuth=CodexAuth(CodexAuthState.UNKNOWN),val codexModels:List<String> = emptyList(),val provider:HarnessProvider=HarnessProvider.AGENT,val selectedModel:String?=null,val codexBusy:Boolean=false,val sources:Set<String> = emptySet(),val financeEnabled:Boolean=false,val financeRange:FinanceAnalyticsRange=FinanceAnalyticsRange.currentMonth(),val financeRangeLabel:String="Текущий месяц",val financeBusy:Boolean=false,val financeExport:HarnessFinanceExport?=null)
 internal class HarnessViewModel(private val api:HarnessApi,private val tokens:HarnessTokenStore,private val io:CoroutineDispatcher=Dispatchers.IO,private val finance:HarnessFinanceSource?=null,private val miniapps:MiniappSource={_,_->"{}"}):ViewModel(){
  private var screenActive=false;private var token=tokens.load();private var pending=tokens.pendingRevoke();private var pendingAssistantAfter:Pair<String,Long>?=null;private val mutable=MutableStateFlow(HarnessState(phase=if(pending!=null)HarnessPhase.Revoking else if(token!=null)HarnessPhase.Paired else HarnessPhase.Unpaired));val state=mutable.asStateFlow();private var connectJob:Job?=null;private var codexPoll:Job?=null;private var codexStatusJob:Job?=null;private var codexCommandJob:Job?=null;private var codexGeneration=0L
  init{if(pending!=null)retryPendingRevoke() else if(token!=null)refreshConversations()}
@@ -21,7 +21,7 @@ internal class HarnessViewModel(private val api:HarnessApi,private val tokens:Ha
  fun rename(title:String){val c=mutable.value.selected?:return;mutate{api.updateConversation(it,c.id,title=title.trim()).also(::replace)}}
  fun archive(value:Boolean){val c=mutable.value.selected?:return;mutate{api.updateConversation(it,c.id,archived=value);close();refreshConversations()}}
  fun delete(){val c=mutable.value.selected?:return;mutate{api.deleteConversation(it,c.id);close();refreshConversations()}}
- fun open(c:HarnessConversation){if(c.kind!=ConversationKind.HARNESS)return;pendingAssistantAfter=null;val provider=tokens.provider(c.id);mutable.value=mutable.value.copy(sources=tokens.sources(c.id),financeEnabled="finance" in tokens.sources(c.id),selected=c,messages=emptyList(),draft=tokens.draft(c.id),nextBefore=null,loading=true,error=null,retryText=null,composerError=null,prependedCount=0,provider=provider,selectedModel=tokens.model(c.id));loadMessages();normalizeCodexSelection()}
+ fun open(c:HarnessConversation){if(c.kind!=ConversationKind.HARNESS)return;pendingAssistantAfter=null;val provider=tokens.provider(c.id);mutable.value=mutable.value.copy(sending=false,steps=emptyList(),stepsAnswerId=null,sources=tokens.sources(c.id),financeEnabled="finance" in tokens.sources(c.id),selected=c,messages=emptyList(),draft=tokens.draft(c.id),nextBefore=null,loading=true,error=null,retryText=null,composerError=null,prependedCount=0,provider=provider,selectedModel=tokens.model(c.id));loadMessages();normalizeCodexSelection()}
  fun close(){pendingAssistantAfter=null;mutable.value=mutable.value.copy(selected=null,messages=emptyList(),draft="",error=null)}
  fun updateDraft(value:String){val c=mutable.value.selected?:return;val clean=truncateUtf8(value,MAX_MESSAGE_BYTES);tokens.saveDraft(c.id,clean);mutable.value=mutable.value.copy(draft=clean,composerError=if(clean!=value)"Лимит — 20 000 байт UTF-8" else null)}
  fun selectProvider(provider:HarnessProvider){val c=mutable.value.selected?:return;if(provider==HarnessProvider.CODEX&&(mutable.value.codexAuth.state!=CodexAuthState.CONNECTED||mutable.value.codexModels.isEmpty()))return;tokens.saveProvider(c.id,provider);mutable.value=mutable.value.copy(provider=provider);normalizeCodexSelection()}
@@ -57,7 +57,47 @@ internal class HarnessViewModel(private val api:HarnessApi,private val tokens:Ha
     }
     if(request==null){mutable.value=mutable.value.copy(sending=false,retryText=text);return@launch}
     tokens.savePendingMessage(c.id,request);dispatchSend(c,request)}}
- private fun dispatchSend(c:HarnessConversation,request:PendingHarnessMessage){val bearer=token?:return;mutable.value=mutable.value.copy(sending=true,error=null,retryText=null);viewModelScope.launch{val result=call{api.send(bearer,c.id,request.text,request.clientId,request.provider,request.model,request.financeContext,request.miniappData)};if(result!=null){tokens.savePendingMessage(c.id,null);tokens.saveDraft(c.id,"");pendingAssistantAfter=if(result.pending)c.id to result.message.sequence else null;mutable.value=mutable.value.copy(draft="",sending=result.pending,retryText=null,composerError=null);result.exportFormat?.let{format->request.financeRange?.let{range->exportFinance(format,range)}};loadMessages();refreshConversations()}else mutable.value=mutable.value.copy(sending=false,retryText=request.text)}}
+ private fun dispatchSend(c: HarnessConversation, request: PendingHarnessMessage) {
+    val bearer = token ?: return
+    mutable.value = mutable.value.copy(sending=true, steps=emptyList(), stepsAnswerId=null, error=null, retryText=null)
+    viewModelScope.launch {
+        val observer = launch {
+            while (isActive && mutable.value.selected?.id == c.id) {
+                delay(1200)
+                if (!screenActive) continue
+                try {
+                    val steps = withContext(io) { api.progress(bearer,c.id,request.clientId) }
+                    if (steps.isNotEmpty() && mutable.value.selected?.id == c.id) mutable.value=mutable.value.copy(steps=steps)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // A missed progress poll must not interrupt delivery of the answer.
+                    delay(2000)
+                }
+            }
+        }
+        val result = try {
+            call { api.send(bearer,c.id,request.text,request.clientId,request.provider,request.model,request.financeContext,request.miniappData) }
+        } finally {
+            observer.cancel()
+        }
+        if (result != null) {
+            tokens.savePendingMessage(c.id,null)
+            tokens.saveDraft(c.id,"")
+        }
+        if (mutable.value.selected?.id != c.id) return@launch
+        if (result == null) {
+            mutable.value=mutable.value.copy(sending=false,retryText=request.text)
+            return@launch
+        }
+        pendingAssistantAfter=if(result.pending)c.id to result.message.sequence else null
+        mutable.value=mutable.value.copy(draft="",sending=result.pending,retryText=null,composerError=null,
+            steps=result.steps.ifEmpty { mutable.value.steps }, stepsAnswerId=result.answer?.id)
+        result.exportFormat?.let { format -> request.financeRange?.let { range -> exportFinance(format,range) } }
+        loadMessages()
+        refreshConversations()
+    }
+ }
  fun refreshCodexAuth(){val bearer=token?:return;if(mutable.value.codexBusy)return;val generation=nextCodexGeneration(cancelPoll=true);codexStatusJob=viewModelScope.launch{val auth=readCodexStatus(bearer)?:return@launch;if(generation==codexGeneration&&!mutable.value.codexBusy)applyCodexAuth(auth,generation)}}
  fun startCodexAuth(){runCodexCommand{api.startCodexAuth(it)}}
  fun restartCodexAuth(){val bearer=token?:return;if(mutable.value.codexBusy||codexCommandJob?.isActive==true)return;val generation=nextCodexGeneration(cancelPoll=true);mutable.value=mutable.value.copy(codexBusy=true,error=null);codexCommandJob=viewModelScope.launch{val loggedOut=call{api.logoutCodex(bearer)};if(generation!=codexGeneration)return@launch;if(loggedOut==null){mutable.value=mutable.value.copy(codexBusy=false);return@launch};applyCodexAuth(CodexAuth(CodexAuthState.DISCONNECTED),generation);val auth=call{api.startCodexAuth(bearer)};if(generation!=codexGeneration)return@launch;mutable.value=mutable.value.copy(codexBusy=false);if(auth!=null)applyCodexAuth(auth,generation)}}

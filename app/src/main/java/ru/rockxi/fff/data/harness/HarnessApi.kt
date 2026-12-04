@@ -15,7 +15,7 @@ internal enum class ConversationKind { EE, HARNESS }
 internal data class HarnessConversation(val id:String,val kind:ConversationKind,val title:String,val pinned:Boolean,val archived:Boolean,val createdAt:String,val updatedAt:String,val lastMessage:String?)
 internal data class ServerMessage(val id:String,val sequence:Long,val conversationId:String,val role:String,val content:String,val source:String,val authorName:String?,val createdAt:String)
 internal data class MessagePage(val items:List<ServerMessage>,val nextBefore:Long?)
-internal data class SendResult(val message:ServerMessage,val answer:ServerMessage?,val pending:Boolean,val exportFormat:FinanceReportExporter.Format?=null)
+internal data class SendResult(val message:ServerMessage,val answer:ServerMessage?,val pending:Boolean,val exportFormat:FinanceReportExporter.Format?=null,val steps:List<String> = emptyList())
 internal enum class HarnessProvider { AGENT, CODEX }
 internal enum class CodexAuthState { UNKNOWN, DISCONNECTED, PENDING, CONNECTED }
 internal data class CodexAuth(val state:CodexAuthState,val verificationUrl:String?=null,val userCode:String?=null)
@@ -26,9 +26,10 @@ internal object HarnessJson {
  fun conversations(text:String)=obj(text)["items"]!!.jsonArray.map(::conversation)
  fun conversation(text:String)=conversation(obj(text))
  fun messages(text:String):MessagePage{val o=obj(text);return MessagePage(o["items"]!!.jsonArray.map(::message),o["nextBefore"]?.let{if(it is JsonNull)null else it.jsonPrimitive.long})}
- fun send(text:String):SendResult{val o=obj(text);return SendResult(message(o["message"]!!),o["answer"]?.let{if(it is JsonNull)null else message(it)},o["pending"]?.jsonPrimitive?.booleanOrNull?:false,exportFormat(o["exportRequest"]))}
+ fun send(text:String):SendResult{val o=obj(text);return SendResult(message(o["message"]!!),o["answer"]?.let{if(it is JsonNull)null else message(it)},o["pending"]?.jsonPrimitive?.booleanOrNull?:false,exportFormat(o["exportRequest"]),steps(o))}
  fun sendRequest(message:String,clientMessageId:String,provider:HarnessProvider,model:String?,financeContext:FinanceHarnessContext?=null,miniappData:String="{}"):String{require(provider==HarnessProvider.CODEX&&model!=null||provider==HarnessProvider.AGENT&&model==null);return buildJsonObject{put("message",message);put("clientMessageId",clientMessageId);put("miniappData",Json.parseToJsonElement(miniappData));put("provider",provider.name.lowercase());model?.let{put("model",it)};financeContext?.let{put("financeContext",Json.parseToJsonElement(it.json))}}.toString()}
  fun codexAuth(text:String):CodexAuth{val o=obj(text);val state=when(o.req("state")){"connected"->CodexAuthState.CONNECTED;"pending"->CodexAuthState.PENDING;else->CodexAuthState.DISCONNECTED};return CodexAuth(state,o["verificationUrl"]?.jsonPrimitive?.contentOrNull,o["userCode"]?.jsonPrimitive?.contentOrNull)}
+ fun steps(o:JsonObject):List<String> = o["steps"]?.jsonArray?.takeLast(32)?.map { it.jsonPrimitive.content } ?: emptyList()
  fun models(text:String)=obj(text)["items"]!!.jsonArray.map{it.jsonPrimitive.content}.filter{it.isNotBlank()}.distinct()
  private fun exportFormat(element:JsonElement?):FinanceReportExporter.Format?{val value=(element as? JsonObject)?:return null;if(value.keys!=setOf("format"))return null;return when((value["format"] as? JsonPrimitive)?.contentOrNull?.lowercase()){"csv"->FinanceReportExporter.Format.CSV;"json"->FinanceReportExporter.Format.JSON;else->null}}
  private fun conversation(e:JsonElement):HarnessConversation{val o=e.jsonObject;return HarnessConversation(o.req("id"),if(o.req("kind")=="ee")ConversationKind.EE else ConversationKind.HARNESS,o.req("title"),o["pinned"]!!.jsonPrimitive.boolean,o["archived"]!!.jsonPrimitive.boolean,o.req("createdAt"),o.req("updatedAt"),o["lastMessage"]?.jsonPrimitive?.contentOrNull)}
@@ -42,6 +43,7 @@ internal interface HarnessApi{
  suspend fun revoke(token:String)
  suspend fun listConversations(token:String,archived:Boolean=false):List<HarnessConversation>;suspend fun createConversation(token:String,title:String):HarnessConversation
  suspend fun updateConversation(token:String,id:String,title:String?=null,archived:Boolean?=null):HarnessConversation;suspend fun deleteConversation(token:String,id:String)
+ suspend fun progress(token:String,id:String,clientId:String):List<String> = emptyList()
  suspend fun messages(token:String,id:String,before:Long?=null):MessagePage;suspend fun send(token:String,id:String,message:String,clientMessageId:String,provider:HarnessProvider=HarnessProvider.AGENT,model:String?=null,financeContext:FinanceHarnessContext?=null,miniappData:String="{}"):SendResult
  suspend fun codexAuthStatus(token:String):CodexAuth;suspend fun startCodexAuth(token:String):CodexAuth;suspend fun logoutCodex(token:String):CodexAuth;suspend fun codexModels(token:String):List<String>
 }
@@ -55,6 +57,10 @@ internal class HttpHarnessApi:HarnessApi{
  override suspend fun updateConversation(token:String,id:String,title:String?,archived:Boolean?):HarnessConversation{val body=buildJsonObject{title?.let{put("title",it)};archived?.let{put("archived",it)}};return HarnessJson.conversation(request("PATCH","conversations/${segment(id)}",body.toString(),token).second)}
  override suspend fun deleteConversation(token:String,id:String){request("DELETE","conversations/${segment(id)}",token=token)}
  override suspend fun messages(token:String,id:String,before:Long?):MessagePage{val q=before?.let{"?limit=50&before=$it"}?:"?limit=50";return HarnessJson.messages(request("GET","conversations/${segment(id)}/messages$q",token=token).second)}
+ override suspend fun progress(token:String,id:String,clientId:String):List<String> {
+    val body=request("GET","conversations/${segment(id)}/progress/${segment(clientId)}",token=token).second
+    return HarnessJson.steps(Json.parseToJsonElement(body).jsonObject)
+ }
  override suspend fun send(token:String,id:String,message:String,clientMessageId:String,provider:HarnessProvider,model:String?,financeContext:FinanceHarnessContext?,miniappData:String):SendResult{require(message.toByteArray().size<=20_000);val body=HarnessJson.sendRequest(message,clientMessageId,provider,model,financeContext,miniappData);return HarnessJson.send(request("POST","conversations/${segment(id)}/messages",body,token,125_000).second)}
  override suspend fun codexAuthStatus(token:String)=HarnessJson.codexAuth(request("GET","codex/auth/status",token=token).second)
  override suspend fun startCodexAuth(token:String)=HarnessJson.codexAuth(request("POST","codex/auth/device","{}",token,25_000).second)

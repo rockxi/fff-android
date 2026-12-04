@@ -37,6 +37,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -63,12 +66,13 @@ import ru.rockxi.fff.ui.theme.FffViolet
 import ru.rockxi.fff.update.UpdateRequests
 
 @Composable
-fun LauncherScreen(onOpen: (Destination) -> Unit) {
+fun LauncherScreen(onOpen: (Destination, androidx.compose.ui.geometry.Offset) -> Unit) {
     val uriHandler = LocalUriHandler.current
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
-            .verticalScroll(rememberScrollState()).padding(horizontal = FffMetrics.pageGutter),
+            .padding(horizontal = FffMetrics.pageGutter),
     ) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(12.dp))
         BrandBar()
         Spacer(Modifier.height(24.dp))
@@ -81,23 +85,6 @@ fun LauncherScreen(onOpen: (Destination) -> Unit) {
             lineHeight = 21.sp,
             modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
         )
-        AppCatalog.applications.chunked(2).forEachIndexed { rowIndex, applications ->
-            Row(
-                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                applications.forEachIndexed { columnIndex, app ->
-                    AppCard(
-                        app = app,
-                        number = rowIndex * 2 + columnIndex + 1,
-                        onClick = { onOpen(app.destination) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (applications.size == 1) Spacer(Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(FffMetrics.itemGap))
-        }
         OutlinedButton(
             onClick = UpdateRequests::requestCheck,
             modifier = Modifier.fillMaxWidth().heightIn(min = FffMetrics.touchTarget),
@@ -124,7 +111,22 @@ fun LauncherScreen(onOpen: (Destination) -> Unit) {
         )
         Text("●  LOCAL FIRST  ·  PRIVATE BY DESIGN", color = FffMint.copy(alpha = .7f), fontSize = 10.sp,
             fontFamily = FontFamily.Monospace, letterSpacing = 1.sp, modifier = Modifier.padding(vertical = 12.dp))
-        Spacer(Modifier.height(24.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(24.dp))
+            .background(FffSurface).border(1.dp, FffLine, RoundedCornerShape(24.dp)).padding(4.dp)) {
+            AppCatalog.applications.forEach { app ->
+                val center = remember { arrayOf(androidx.compose.ui.geometry.Offset.Zero) }
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                    .clickable { onOpen(app.destination, center[0]) }.padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(dockIcon(app), contentDescription = app.name, tint = if (app.accent == AppAccent.Mint) FffMint else FffViolet,
+                        modifier = Modifier.size(32.dp).onGloballyPositioned {
+                            center[0] = it.positionInRoot() + androidx.compose.ui.geometry.Offset(it.size.width / 2f, it.size.height / 2f)
+                        })
+                    Text(app.name, color = FffText, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
     }
 }
 
@@ -145,11 +147,7 @@ private fun BrandBar() {
     }
 }
 
-@Composable
-private fun AppCard(app: FffApplication, number: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val accent = if (app.accent == AppAccent.Mint) FffMint else FffViolet
-    val darkAccent = if (app.accent == AppAccent.Mint) Color(0xFF13231F) else Color(0xFF1F192C)
-    val icon = when (app.destination) {
+private fun dockIcon(app: FffApplication): ImageVector = when (app.destination) {
         Destination.Launcher -> Icons.Rounded.Dashboard
         Destination.Finance -> Icons.Rounded.AccountBalanceWallet
         Destination.RemoteControl -> Icons.Rounded.Terminal
@@ -157,35 +155,6 @@ private fun AppCard(app: FffApplication, number: Int, onClick: () -> Unit, modif
         Destination.Gym -> Icons.Rounded.FitnessCenter
         Destination.Calories -> Icons.Rounded.RestaurantMenu
     }
-    Column(
-        modifier.fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(FffSurface)
-            .border(1.dp, FffLine, RoundedCornerShape(16.dp)).clickable(onClick = onClick),
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(72.dp)
-                .background(Brush.linearGradient(listOf(darkAccent, Color(0xFF090C11)))),
-        ) {
-            GridDecoration(accent)
-            Text("%02d".format(number), color = accent, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp).border(1.dp, accent.copy(alpha=.6f), CircleShape).padding(horizontal=7.dp, vertical=2.dp))
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).size(28.dp))
-        }
-        Column(Modifier.weight(1f).padding(12.dp)) {
-            AccentLabel(app.kicker, accent)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(app.name, color = FffText, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.weight(1f))
-                Icon(Icons.Rounded.ArrowOutward, contentDescription = "Открыть ${app.name}", tint = FffMuted, modifier = Modifier.size(18.dp))
-            }
-            Text(app.description, color = Color(0xFF98A4AE), fontSize = 12.sp, lineHeight = 16.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, bottom = 10.dp))
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(FffLine))
-            Text(app.meta, color = FffMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = .5.sp, modifier = Modifier.padding(top = 8.dp))
-        }
-    }
-}
 
 @Composable
 private fun GridDecoration(accent: Color) {

@@ -265,6 +265,10 @@ flows.
 
 ## UI system
 
+The launcher places all five catalog destinations in a fixed bottom dock. Opening
+a destination maps its live Compose layer from the selected icon to the viewport
+over 500 ms using the reversed, rotated Genie mesh landmarks in `ui/GenieProfile.kt`.
+
 Theme tokens and the shared typography/spacing roles are in `ui/theme/Theme.kt`. Reusable custom modal surfaces and controls belong in `ui/components`. Product dialogs use Compose `Dialog` plus the FFF surface/theme rather than platform-styled Material `AlertDialog`, so narrow-screen layout and actions are consistent; this includes Remote Control host and Codex dialogs. Launcher, Gym and Calorie pages account for system bars, and dense navigation labels use the shared Material type scale. Finance text inputs expose focus, supporting and field-error states; custom single-choice rows and four-column emoji/category grids provide checked radio semantics and at least 48dp touch targets.
 
 ## Updates and releases

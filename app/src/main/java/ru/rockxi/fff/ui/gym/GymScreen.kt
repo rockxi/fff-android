@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +29,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -167,27 +177,79 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
     }
 }
 
+// Drag offsets are pixels so the label tracks the finger at every display density.
+private class GymDateSwipe {
+    var width by mutableIntStateOf(0)
+    var offset by mutableFloatStateOf(0f)
+        private set
+    private var animation: Job? = null
+
+    fun stop() { animation?.cancel() }
+
+    fun dragBy(delta: Float) {
+        offset = (offset + delta).coerceIn(-width.toFloat(), width.toFloat())
+    }
+
+    fun settle(scope: CoroutineScope, days: Int, onSettled: () -> Unit) {
+        stop()
+        animation = scope.launch {
+            animate(offset, -days * width.toFloat(), animationSpec = tween(180)) { value, _ -> offset = value }
+            if (days != 0) onSettled()
+        }
+    }
+}
+
+private val gymWeekday = DateTimeFormatter.ofPattern("EEEE", Locale("ru"))
+private val gymFullDate = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru"))
+
+@Composable private fun GymDateLabels(date: LocalDate, today: LocalDate, swipe: GymDateSwipe, modifier: Modifier) {
+    Box(modifier.clipToBounds().onSizeChanged { swipe.width = it.width }, contentAlignment = Alignment.Center) {
+        for (days in -1..1) {
+            val labelDate = remember(date, days) { date.plusDays(days.toLong()) }
+            val weekday = remember(labelDate) { labelDate.format(gymWeekday) }
+            val label = remember(labelDate) { labelDate.format(gymFullDate) }
+            Column(
+                Modifier.fillMaxWidth()
+                    .offset { IntOffset((swipe.offset + days * swipe.width).roundToInt(), 0) }
+                    .then(if (days == 0) Modifier else Modifier.clearAndSetSemantics {}),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(if (labelDate == today) "Сегодня · $weekday" else weekday,
+                    color = GymMuted, fontSize = 12.sp, lineHeight = 16.sp)
+                Text(label, color = GymText, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 @Composable private fun DayScreen(
     s: GymState, back: () -> Unit, calendar: () -> Unit, choose: () -> Unit, start: () -> Unit,
     open: (Long) -> Unit, select: (LocalDate) -> Unit, settings: () -> Unit,
 ) {
     val enabled = !s.busy
-    val dateLabel = s.date.format(DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ru")))
+    val swipe = remember(s.date) { GymDateSwipe() }
+    val scope = rememberCoroutineScope()
     val onSelect by rememberUpdatedState(select)
+    val settle: (Int) -> Unit = { days ->
+        swipe.settle(scope, days) { onSelect(s.date.plusDays(days.toLong())) }
+    }
+    DisposableEffect(swipe) { onDispose { swipe.stop() } }
+    LaunchedEffect(s.error) { if (s.error != null) settle(0) }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()
             .pointerInput(s.date, enabled) {
                 if (!enabled) return@pointerInput
                 val threshold = 48.dp.toPx()
-                var drag = 0f
                 detectHorizontalDragGestures(
-                    onDragStart = { drag = 0f },
-                    onHorizontalDrag = { _, delta -> drag += delta },
+                    onDragStart = { swipe.stop() },
+                    onHorizontalDrag = { _, delta -> swipe.dragBy(delta) },
+                    onDragCancel = { settle(0) },
                     onDragEnd = {
-                        when {
-                            drag >= threshold -> onSelect(s.date.minusDays(1))
-                            drag <= -threshold -> onSelect(s.date.plusDays(1))
-                        }
+                        settle(when {
+                            swipe.offset >= threshold -> -1
+                            swipe.offset <= -threshold -> 1
+                            else -> 0
+                        })
                     },
                 )
             }
@@ -202,19 +264,19 @@ private val GymHistorySurface = Color(0xFF151B18); private val GymHistoryBorder 
         }
         Surface(color = GymSurface, shape = RoundedCornerShape(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ select(s.date.minusDays(1)) }, enabled = enabled) {
+                IconButton({ settle(-1) }, enabled = enabled) {
                     Icon(Icons.Rounded.ChevronLeft, "Предыдущий день", Modifier.size(18.dp), tint = GymText)
                 }
-                Column(Modifier.weight(1f).clickable(enabled = enabled, onClickLabel = "Открыть календарь", onClick = calendar)
-                    .heightIn(min = 48.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Text(if (s.date == s.today) "Сегодня" else s.date.format(DateTimeFormatter.ofPattern("EEEE", Locale("ru"))), color = GymMuted, fontSize = 12.sp, lineHeight = 16.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(dateLabel, color = GymText, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Rounded.CalendarMonth, "Календарь тренировок", Modifier.size(14.dp), tint = GymGreen)
-                    }
+                Row(
+                    Modifier.weight(1f).clickable(enabled = enabled, onClickLabel = "Открыть календарь", onClick = calendar)
+                        .heightIn(min = 48.dp).padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GymDateLabels(s.date, s.today, swipe, Modifier.weight(1f, fill = false).widthIn(max = 164.dp).fillMaxWidth())
+                    Icon(Icons.Rounded.CalendarMonth, "Календарь тренировок",
+                        Modifier.padding(top = 16.dp).size(14.dp), tint = GymGreen)
                 }
-                IconButton({ select(s.date.plusDays(1)) }, enabled = enabled) {
+                IconButton({ settle(1) }, enabled = enabled) {
                     Icon(Icons.Rounded.ChevronRight, "Следующий день", Modifier.size(18.dp), tint = GymText)
                 }
             }

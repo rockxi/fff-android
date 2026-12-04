@@ -159,7 +159,10 @@ to exactly one category; sets belong to an exercise and a local calendar day.
 
 The day journal opens on today. The date bar steps through adjacent days or opens
 the calendar. A horizontal swipe across the diary moves one day on release
-(right for earlier, left for later). Vertical drags scroll the exercise list.
+(right for earlier, left for later). Only the date and weekday slide with the finger in a clipped viewport. A short
+drag settles back, and a committed drag finishes before loading the new day's
+sets. The date bar, arrows and calendar icon stay fixed. Vertical drags scroll
+the exercise list.
 Each exercise lists its first three sets inline. Add Exercise opens a full-screen searchable catalog grouped by category, with
 a pinned search field and a create action. Back returns to the selected workout
 day. Selecting or creating an exercise opens its set log.

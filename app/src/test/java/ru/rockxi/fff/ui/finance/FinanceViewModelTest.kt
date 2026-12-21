@@ -301,6 +301,14 @@ class FinanceViewModelTest {
         assertEquals(333L, model.state.value.budgetStatuses.single().allocatedMinor)
     }
 
+    @Test fun bitcoinRetainsEightDigitsAcrossAccounts() {
+        assertEquals(1L, FinanceViewModel.parseMoney("0,00000001", 8))
+        assertNull(FinanceViewModel.parseMoney("0.000000001", 8))
+        assertTrue(formatMoney(1, "BTC", 8).replace(',', '.').contains("0.00000001"))
+        val accounts = listOf(AccountEntity(1, "Old", "BTC", 1), AccountEntity(2, "New", "BTC", 1, decimals=8))
+        assertEquals(1000001L, currencySummaries(accounts, emptyList()).single().balanceMinor)
+    }
+
     @Test fun boundExpenseSelectsUsdAndShowsRubBudget() {
         val usd = AccountEntity(2, "Доллары", "USD")
         val budget = BudgetEntity(3, "Общие", "RUB")
@@ -451,7 +459,8 @@ private class FakeStore : FinanceStore {
     override suspend fun budgetStatus(budgetId:Long,month:YearMonth):BudgetStatus { val response=statusResponses[month]?.removeFirstOrNull(); val wait=response?.first?:statusDelays[month]; wait?.let { withContext(NonCancellable) { delay(it) } }; val b=budgetList.single{it.id==budgetId};val a=response?.second?:allocations[budgetId to month]?:0;val s=spending[budgetId to month]?:0;return BudgetStatus(b,a,s,a-s) }
     override suspend fun createBudget(name:String,currency:String):Long { val id=(budgetList.size+1).toLong();budgetList+=BudgetEntity(id,name,currency);return id }
     override suspend fun allocate(budgetId:Long,month:YearMonth,amountMinor:Long){allocations[budgetId to month]=amountMinor}
-    override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long): Long { val id=(accounts.size+1).toLong(); accounts += AccountEntity(id,name,currency.uppercase(),initialBalanceMinor); return id }
+    override suspend fun setDecimals(id: Long, decimals: Int) = Unit
+    override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long, decimals: Int): Long { val id=(accounts.size+1).toLong(); accounts += AccountEntity(id,name,currency.uppercase(),initialBalanceMinor); return id }
     override suspend fun createCategory(name: String, kind: CategoryKind, budgetId:Long?, emoji:String, debitAccountId: Long?): Long { val id=(categories.size+1).toLong(); categories += CategoryEntity(id,name,kind,budgetId=budgetId,emoji=emoji); return id }
     override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?) { val index=categories.indexOfFirst{it.id==id}; categories[index]=categories[index].copy(name=name,budgetId=budgetId,emoji=emoji) }
     override suspend fun archiveAccount(id: Long, archived:Boolean) { val i=accounts.indexOfFirst{it.id==id}; accounts[i]=accounts[i].copy(archived=archived) }

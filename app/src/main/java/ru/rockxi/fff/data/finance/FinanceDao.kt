@@ -10,6 +10,8 @@ data class BudgetSpent(val amountMinor: Long)
 
 @Dao
 internal interface FinanceDao {
+    @androidx.room.Update suspend fun updateAccount(account: AccountEntity)
+    @androidx.room.Update suspend fun updateEntry(entry: LedgerEntryEntity)
     @Insert suspend fun insertAccount(account: AccountEntity): Long
     @Query("SELECT * FROM accounts WHERE id = :id") suspend fun account(id: Long): AccountEntity?
     @Query("SELECT * FROM accounts WHERE (:includeArchived OR archived = 0) ORDER BY createdAt, id") suspend fun accounts(includeArchived: Boolean = false): List<AccountEntity>

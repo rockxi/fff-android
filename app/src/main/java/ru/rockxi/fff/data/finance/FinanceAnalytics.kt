@@ -74,6 +74,7 @@ data class FinanceCurrencyAnalytics(
     val dailyAverageExpenseMinor: Long,
     val topExpenseCategory: FinanceCategoryExpense?,
     val expensesByCategory: List<FinanceCategoryExpense>,
+    val decimals: Int = 2,
 )
 
 data class FinanceAnalyticsReport(
@@ -115,21 +116,23 @@ internal object FinanceAnalyticsCalculator {
         val dayCount = if (effectiveStart == null || effectiveEnd == null) 0L else ChronoUnit.DAYS.between(effectiveStart, effectiveEnd) + 1
 
         val currencies = dated.groupBy { it.second.currency }.toSortedMap().map { (currency, values) ->
-            val income = saturated(values.asSequence().filter { it.first.kind == EntryKind.INCOME }.map { it.first.amountMinor })
+            val decimals = values.maxOf { it.second.decimals }
+            val income = saturated(values.asSequence().filter { it.first.kind == EntryKind.INCOME }.map { rescale(it.first.amountMinor, it.second.decimals, decimals) })
             val expenseValues = values.filter { it.first.kind == EntryKind.EXPENSE }
-            val expense = saturated(expenseValues.asSequence().map { it.first.amountMinor })
+            val expense = saturated(expenseValues.asSequence().map { rescale(it.first.amountMinor, it.second.decimals, decimals) })
             val categories = expenseValues.groupBy { it.third?.id }.map { (_, categoryValues) ->
                 val category = categoryValues.first().third
                 FinanceCategoryExpense(
                     categoryId = category?.id ?: OUT_OF_BUDGET_CATEGORY_ID,
                     categoryName = category?.name ?: OUT_OF_BUDGET_CATEGORY_NAME,
                     emoji = category?.emoji ?: OUT_OF_BUDGET_CATEGORY_EMOJI,
-                    amountMinor = saturated(categoryValues.asSequence().map { it.first.amountMinor }),
+                    amountMinor = saturated(categoryValues.asSequence().map { rescale(it.first.amountMinor, it.second.decimals, decimals) }),
                     transactionCount = categoryValues.size,
                 )
             }.sortedWith(compareByDescending<FinanceCategoryExpense> { it.amountMinor }.thenBy { it.categoryName }.thenBy { it.categoryId })
             FinanceCurrencyAnalytics(
                 currency = currency,
+                decimals = decimals,
                 incomeMinor = income,
                 expenseMinor = expense,
                 netFlowMinor = subtractSaturated(income, expense),
@@ -165,7 +168,7 @@ object FinanceReportExporter {
     }
 
     private fun csv(report: FinanceAnalyticsReport): String = buildString {
-        append("start_date,end_date,currency,income_minor,expense_minor,net_flow_minor,transaction_count,daily_average_expense_minor,category_id,category_name,category_emoji,category_expense_minor,category_transaction_count\r\n")
+        append("start_date,end_date,currency,income_minor,expense_minor,net_flow_minor,transaction_count,daily_average_expense_minor,category_id,category_name,category_emoji,category_expense_minor,category_transaction_count,decimals\r\n")
         report.currencies.forEach { currency ->
             val categories = currency.expensesByCategory.ifEmpty { listOf(null) }
             categories.forEach { category ->
@@ -176,7 +179,7 @@ object FinanceReportExporter {
                 append(currency.transactionCount).append(',').append(currency.dailyAverageExpenseMinor).append(',')
                 append(category?.categoryId ?: "").append(',').append(csvCell(category?.categoryName.orEmpty())).append(',')
                 append(csvCell(category?.emoji.orEmpty())).append(',').append(category?.amountMinor ?: "").append(',')
-                append(category?.transactionCount ?: "").append("\r\n")
+                append(category?.transactionCount ?: "").append(',').append(currency.decimals).append("\r\n")
             }
         }
     }
@@ -191,6 +194,7 @@ object FinanceReportExporter {
             put("currencies", buildJsonArray {
                 report.currencies.forEach { currency -> add(buildJsonObject {
                     put("currency", JsonPrimitive(currency.currency))
+                    put("decimals", JsonPrimitive(currency.decimals))
                     put("incomeMinor", JsonPrimitive(currency.incomeMinor))
                     put("expenseMinor", JsonPrimitive(currency.expenseMinor))
                     put("netFlowMinor", JsonPrimitive(currency.netFlowMinor))

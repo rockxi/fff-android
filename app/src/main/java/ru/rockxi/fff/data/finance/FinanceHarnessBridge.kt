@@ -54,6 +54,7 @@ internal object FinanceHarnessContextCodec {
                 report.currencies.forEach { currency ->
                     add(buildJsonObject {
                         put("currency", JsonPrimitive(currency.currency))
+                        if (currency.decimals != 2) put("decimals", JsonPrimitive(currency.decimals))
                         put("incomeMinor", JsonPrimitive(currency.incomeMinor))
                         put("expenseMinor", JsonPrimitive(currency.expenseMinor))
                         put("netFlowMinor", JsonPrimitive(currency.netFlowMinor))
@@ -116,7 +117,8 @@ internal object FinanceHarnessContextCodec {
         var categoryCount = 0
         currencies.forEach { element ->
             val currency = element.jsonObject
-            require(currency.keys == setOf(
+            currency["decimals"]?.jsonPrimitive?.let { require(!it.isString && it.content.toInt() in 0..8) }
+            require(currency.keys - "decimals" == setOf(
                 "currency", "incomeMinor", "expenseMinor", "netFlowMinor", "transactionCount",
                 "dailyAverageExpenseMinor", "expensesByCategory",
             ))

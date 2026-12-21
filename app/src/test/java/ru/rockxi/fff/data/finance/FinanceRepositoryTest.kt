@@ -83,6 +83,38 @@ class FinanceRepositoryTest {
         assertEquals(9950L, transferCredit(10000, "USD", "USDT", "0.995"))
     }
 
+    @Test fun satoshiSurvivesPrecisionChangesAndBackups() = runBlocking {
+        val btc = repo.createAccount("Wallet", "BTC", 1, 2)
+        val rub = repo.createAccount("Cash", "RUB", 1000000)
+        repo.setDecimals(btc, 8)
+        repo.addIncome(btc, null, 1)
+        val transfer = repo.transfer(rub, btc, 100000, rate="10000000")
+        repo.restoreBackup(repo.exportBackup())
+        suspend fun wallet() = repo.accounts().single { it.id == btc }
+        assertEquals(1010001L, wallet().balanceMinor)
+        assertFails { repo.setDecimals(btc, 2) }
+        assertEquals(8, wallet().decimals)
+        repo.deleteEntry(transfer)
+        assertEquals(1000001L, wallet().balanceMinor)
+        val summary = repo.analytics(FinanceAnalyticsRange.preset(FinanceAnalyticsPreset.ALL_TIME)).currencies.single()
+        assertEquals(8, summary.decimals)
+        assertEquals(1L, summary.incomeMinor)
+        repo.addExpense(btc, null, 1)
+        assertEquals(1000000L, wallet().balanceMinor)
+        assertFails { repo.setDecimals(btc, 2) }
+    }
+
+    @Test fun increasingTargetPrecisionPreservesHistoricalRounding() = runBlocking {
+        val rub = repo.createAccount("Cash", "RUB", 10000)
+        val btc = repo.createAccount("Old", "BTC", 0)
+        val id = repo.transfer(rub, btc, 10000, rate="3000")
+        repo.setDecimals(btc, 8)
+        assertEquals(3000000L, repo.accounts().single { it.id == btc }.balanceMinor)
+        repo.updateEntry(id, EntryKind.TRANSFER, rub, null, btc, 10000, "note", 1, "3000")
+        repo.deleteEntry(id)
+        assertEquals(0L, repo.accounts().single { it.id == btc }.balanceMinor)
+    }
+
     @After fun tearDown() = db.close()
 
     @Test fun accountAndCategoryCrudIncludingArchive() = runBlocking {
@@ -263,7 +295,7 @@ class FinanceRepositoryTest {
         helper.close()
 
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
+            .addMigrations(FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5, FinanceDatabase.MIGRATION_5_6).build()
         try {
             val dao = migrated.financeDao()
             assertEquals(900, dao.account(7)!!.balanceMinor)
@@ -531,7 +563,7 @@ class FinanceRepositoryTest {
         val account = repo.createAccount("Keep", "RUB", 123)
         val valid = repo.exportBackup()
         val malformed = listOf(
-            valid.replaceFirst("\"formatVersion\": 1", "\"formatVersion\": \"1\""),
+            valid.replaceFirst("\"formatVersion\": 2", "\"formatVersion\": \"1\""),
             valid.replaceFirst("\"name\": \"Keep\"", "\"name\": 7"),
             valid.replaceFirst("\"archived\": false", "\"archived\": \"false\""),
         )
@@ -583,7 +615,7 @@ class FinanceRepositoryTest {
         helper.writableDatabase
         helper.close()
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
+            .addMigrations(FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5, FinanceDatabase.MIGRATION_5_6).build()
         try {
             val migratedRepo = FinanceRepository(migrated)
             assertEquals("🏷️", migratedRepo.categories(CategoryKind.EXPENSE, true).single().emoji)
@@ -630,7 +662,7 @@ class FinanceRepositoryTest {
         helper.writableDatabase
         helper.close()
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
+            .addMigrations(FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5, FinanceDatabase.MIGRATION_5_6).build()
         try {
             val migratedRepo = FinanceRepository(migrated)
             assertEquals(8L, migratedRepo.categories(CategoryKind.EXPENSE).single { it.id == 10L }.budgetId)

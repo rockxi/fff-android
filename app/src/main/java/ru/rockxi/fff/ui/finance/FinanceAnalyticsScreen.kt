@@ -176,12 +176,12 @@ internal fun FinanceAnalyticsDashboard(
 private fun AnalyticsMetrics(value: FinanceCurrencyAnalytics) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AnalyticsMetric("Расходы", analyticsMoney(value.expenseMinor, value.currency), Color(0xFFFF7C9B), Modifier.weight(1f))
-            AnalyticsMetric("Доходы", analyticsMoney(value.incomeMinor, value.currency), FffMint, Modifier.weight(1f))
+            AnalyticsMetric("Расходы", formatMoney(value.expenseMinor, value.currency, value.decimals), Color(0xFFFF7C9B), Modifier.weight(1f))
+            AnalyticsMetric("Доходы", formatMoney(value.incomeMinor, value.currency, value.decimals), FffMint, Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AnalyticsMetric("Поток", analyticsMoney(value.netFlowMinor, value.currency), FffViolet, Modifier.weight(1f))
-            AnalyticsMetric("В среднем / день", analyticsMoney(value.dailyAverageExpenseMinor, value.currency), Color(0xFFFFC76B), Modifier.weight(1f))
+            AnalyticsMetric("Поток", formatMoney(value.netFlowMinor, value.currency, value.decimals), FffViolet, Modifier.weight(1f))
+            AnalyticsMetric("В среднем / день", formatMoney(value.dailyAverageExpenseMinor, value.currency, value.decimals), Color(0xFFFFC76B), Modifier.weight(1f))
         }
         val top = value.topExpenseCategory
         Text(
@@ -221,7 +221,7 @@ private fun ExpenseDonut(value: FinanceCurrencyAnalytics) {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("РАСХОДЫ", color = FffMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                    Text(analyticsMoney(value.expenseMinor, value.currency), fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(formatMoney(value.expenseMinor, value.currency, value.decimals), fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 }
             }
             Column(
@@ -233,7 +233,7 @@ private fun ExpenseDonut(value: FinanceCurrencyAnalytics) {
                         Box(Modifier.size(10.dp).background(ANALYTICS_COLORS[segment.colorIndex], CircleShape))
                         Text("${segment.emoji} ${segment.label}", Modifier.padding(start = 9.dp).weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
                         Text("${(segment.fraction * 100).roundToInt()}%", color = FffMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 8.dp))
-                        Text(analyticsMoney(segment.amountMinor, value.currency), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(formatMoney(segment.amountMinor, value.currency, value.decimals), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }
@@ -294,10 +294,6 @@ private fun rangeLabel(report: FinanceAnalyticsReport): String {
     val end = report.effectiveEndInclusive?.format(formatter)
     return if (start == null || end == null) "Всё время · операций пока нет" else "$start — $end"
 }
-
-private fun analyticsMoney(minor: Long, currencyCode: String): String = runCatching {
-    NumberFormat.getCurrencyInstance(Locale("ru", "RU")).apply { currency = Currency.getInstance(currencyCode) }.format(BigDecimal.valueOf(minor, 2))
-}.getOrElse { "%.2f %s".format(minor / 100.0, currencyCode) }
 
 private val presetButtons = listOf(
     FinanceAnalyticsPreset.MONTH to "Месяц",

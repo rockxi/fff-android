@@ -75,6 +75,7 @@ fun FinanceScreen(onBack: () -> Unit) {
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
     var selectedBudgetId by remember { mutableStateOf<Long?>(null) }
     var deleteRequest by remember { mutableStateOf<DeleteRequest?>(null) }
+    var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var editingEntry by remember { mutableStateOf<LedgerEntryEntity?>(null) }
     // Do not save a transient document grant across Activity recreation. If the
@@ -155,6 +156,7 @@ fun FinanceScreen(onBack: () -> Unit) {
                         archiveBudget = model::archiveBudget,
                         requestAccountDelete = { entity -> deleteRequest = DeleteRequest("Удалить счёт «${entity.name}»?", "Удалить можно только архивный счёт без операций.") { model.deleteAccount(entity.id) } },
                         requestCategoryDelete = { entity -> deleteRequest = DeleteRequest("Удалить категорию «${entity.name}»?", "Удалить можно только архивную категорию без операций.") { model.deleteCategory(entity.id) } },
+                        editAccount = { model.clearError(); editingAccount = it },
                         editCategory = { entity -> model.clearError(); editingCategory = entity },
                         requestBudgetDelete = { entity -> deleteRequest = DeleteRequest("Удалить бюджет «${entity.name}»?", "Удалить можно только архивный бюджет без категорий.") { model.deleteBudget(entity.id) } },
                         backupWorking = state.backupBusy || backupPickerInFlight,
@@ -180,7 +182,7 @@ fun FinanceScreen(onBack: () -> Unit) {
         }
     }
     when(dialog) {
-        DialogKind.ACCOUNT -> AccountDialog(state.error, ::closeDialog) { name, currency, balance -> model.createAccount(name, currency, balance) { if (it) closeDialog() } }
+        DialogKind.ACCOUNT -> AccountDialog(state.error, ::closeDialog) { name, currency, balance, digits -> model.createAccount(name, currency, balance, digits) { if (it) closeDialog() } }
         DialogKind.CATEGORY -> CategoryDialog(state, ::closeDialog) { name, kind, budget, emoji, debit -> model.createCategory(name, kind, budget, emoji, debit) { if (it) closeDialog() } }
         DialogKind.BUDGET -> BudgetDialog(state.error, ::closeDialog) { name, currency -> model.createBudget(name, currency) { if (it) closeDialog() } }
         DialogKind.ALLOCATION -> AllocationDialog(state, ::closeDialog) { budget, amount -> model.setAllocation(budget, amount) { if (it) closeDialog() } }
@@ -212,6 +214,15 @@ fun FinanceScreen(onBack: () -> Unit) {
             destructive = true,
         ) {
             Text("Все текущие данные Finance будут заменены содержимым выбранной копии. Операцию нельзя отменить.", color = FffMuted, fontSize = 13.sp, lineHeight = 19.sp)
+        }
+    }
+    editingAccount?.let { account ->
+        var digits by remember(account.id) { mutableStateOf(account.decimals) }
+        FormDialog("Точность счёта", state.error, { editingAccount = null }, {
+            model.setDecimals(account.id, digits) { if (it) editingAccount = null }
+        }) {
+            Text("${account.name} · ${account.currency}")
+            PrecisionPicker(digits) { digits = it }
         }
     }
     editingCategory?.let { category ->
@@ -286,7 +297,7 @@ fun FinanceScreen(onBack: () -> Unit) {
         if (state.accounts.isEmpty()) EmptyCard("Пока нет счетов", "Создайте первый локальный счёт, чтобы добавлять операции.", "Создать счёт") { onAdd(DialogKind.ACCOUNT) }
         else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val activeCurrencies = state.accounts.map { it.currency }.toSet()
-            state.currencySummaries.filter { it.currency in activeCurrencies }.forEach { MetricCard("БАЛАНС · ${it.currency}", formatMoney(it.balanceMinor, it.currency), FffViolet) }
+            state.currencySummaries.filter { it.currency in activeCurrencies }.forEach { MetricCard("БАЛАНС · ${it.currency}", formatMoney(it.balanceMinor, it.currency, state.allAccounts.precision(it.currency)), FffViolet) }
         }
     }
     if (state.accounts.isNotEmpty()) {
@@ -308,6 +319,7 @@ fun FinanceScreen(onBack: () -> Unit) {
         }
     }
     val ids = state.selectedAccountIds
+    val visibleAccounts = state.allAccounts.filter { ids == null || it.id in ids }
     val timeline = remember(state.entries, state.allAccounts, ids, today, zone) {
         operationsTimeline(state.entries.forAccounts(ids), state.allAccounts.filter { ids == null || it.id in ids }, zone, today)
     }
@@ -319,19 +331,19 @@ fun FinanceScreen(onBack: () -> Unit) {
             item(key = "operations-today-empty") { EmptyText("Нет счетов для подсчёта") }
         } else {
             items(timeline.todayExpenseMinorByCurrency.entries.toList(), key = { "operations-today:${it.key}" }) { (currency, amount) ->
-                MetricCard("РАСХОДЫ СЕГОДНЯ · $currency", formatMoney(amount, currency), Color(0xFFFF7C9B))
+                MetricCard("РАСХОДЫ СЕГОДНЯ · $currency", formatMoney(amount, currency, visibleAccounts.precision(currency)), Color(0xFFFF7C9B))
             }
         }
         item(key = "operations-history-title") { SectionTitle("История по дням") }
         if (timeline.days.isEmpty()) item(key = "operations-empty") { EmptyText(if (ids == null) "Добавьте первую операцию кнопкой ниже" else "Нет операций по выбранным счетам") }
         timeline.days.forEach { day ->
-            item(key = "operation-day:${day.date}") { DayHeading(day) }
+            item(key = "operation-day:${day.date}") { DayHeading(day, visibleAccounts) }
             items(day.entries, key = { financeItemKey("operation-entry", it.id) }) { entry -> EntryRow(entry, state, { onEdit(entry) }, { onDelete(entry) }, showDate = false) }
         }
     }
 }
 
-@Composable private fun DayHeading(day: OperationDayGroup) {
+@Composable private fun DayHeading(day: OperationDayGroup, visibleAccounts: List<AccountEntity>) {
     Row(
         Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 1.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,7 +352,7 @@ fun FinanceScreen(onBack: () -> Unit) {
         Text(formatOperationDayDate(day.date), color = FffMint, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 12.dp)) {
             day.expenseMinorByCurrency.forEach { (currency, amount) ->
-                Text(formatMoney(amount, currency), color = Color(0xFFFF7C9B), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text(formatMoney(amount, currency, visibleAccounts.precision(currency)), color = Color(0xFFFF7C9B), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             }
         }
     }
@@ -354,6 +366,7 @@ fun FinanceScreen(onBack: () -> Unit) {
     archiveBudget: (Long, Boolean) -> Unit,
     requestAccountDelete: (AccountEntity) -> Unit,
     requestCategoryDelete: (CategoryEntity) -> Unit,
+    editAccount: (AccountEntity) -> Unit,
     editCategory: (CategoryEntity) -> Unit,
     requestBudgetDelete: (BudgetEntity) -> Unit,
     backupWorking: Boolean,
@@ -364,7 +377,7 @@ fun FinanceScreen(onBack: () -> Unit) {
 ) {
     item { ManagementHeading("Счета", "Новый счёт") { onAdd(DialogKind.ACCOUNT) } }
     if (state.allAccounts.isEmpty()) item { EmptyText("Счетов нет") }
-    items(state.allAccounts, key = { "a${it.id}" }) { entity -> ManageRow(entity.name, "${entity.currency} · ${formatMoney(entity.balanceMinor, entity.currency)}", entity.archived, { archiveAccount(entity.id, !entity.archived) }, { requestAccountDelete(entity) }) }
+    items(state.allAccounts, key = { "a${it.id}" }) { entity -> ManageRow(entity.name, "${entity.currency} · ${formatMoney(entity.balanceMinor, entity.currency, entity.decimals)}", entity.archived, { archiveAccount(entity.id, !entity.archived) }, { requestAccountDelete(entity) }, { editAccount(entity) }) }
     item { Spacer(Modifier.height(8.dp)); ManagementHeading("Категории", "Новая категория") { onAdd(DialogKind.CATEGORY) } }
     if (state.allCategories.isEmpty()) item { EmptyText("Категорий нет") }
     items(state.allCategories, key = { "c${it.id}" }) { entity -> val budget=state.allBudgets.firstOrNull{it.id==entity.budgetId}?.name ?: "Без бюджета"
@@ -396,12 +409,13 @@ fun FinanceScreen(onBack: () -> Unit) {
     Text(value, color = FffText, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
 }
 @Composable private fun AccountCard(a: AccountEntity) = Row(Modifier.fillMaxWidth().background(FffSurface, RoundedCornerShape(15.dp)).border(1.dp, FffLine, RoundedCornerShape(15.dp)).padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-    Icon(Icons.Rounded.CreditCard, null, tint = FffMint); Column(Modifier.padding(start=12.dp).weight(1f)) { Text(a.name, fontWeight=FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis); Text(a.currency, color=FffMuted, fontSize=11.sp) }; Text(formatMoney(a.balanceMinor, a.currency), fontWeight=FontWeight.Bold)
+    Icon(Icons.Rounded.CreditCard, null, tint = FffMint); Column(Modifier.padding(start=12.dp).weight(1f)) { Text(a.name, fontWeight=FontWeight.SemiBold, maxLines=1, overflow=TextOverflow.Ellipsis); Text(a.currency, color=FffMuted, fontSize=11.sp) }; Text(formatMoney(a.balanceMinor, a.currency, a.decimals), fontWeight=FontWeight.Bold)
 }
 @Composable private fun EntryRow(e: LedgerEntryEntity, state: FinanceUiState, onEdit: (() -> Unit)? = null, onDelete: (() -> Unit)? = null, showDate: Boolean = true) {
     val color = when(e.kind) { EntryKind.INCOME -> FffMint; EntryKind.EXPENSE -> Color(0xFFFF7C9B); EntryKind.TRANSFER -> FffViolet }
     val title = when(e.kind) { EntryKind.TRANSFER -> "Перевод"; else -> state.allCategories.firstOrNull { it.id == e.categoryId }?.name ?: "Вне бюджета" }
-    val currency = state.allAccounts.firstOrNull { it.id == e.accountId }?.currency ?: "RUB"
+    val source = state.allAccounts.firstOrNull { it.id == e.accountId } ?: return
+    val currency = source.currency
     Row(Modifier.fillMaxWidth().background(FffSurface, RoundedCornerShape(14.dp)).padding(14.dp), verticalAlignment=Alignment.CenterVertically) {
         val pattern = if(showDate) "dd MMM, HH:mm" else "HH:mm"
         Column(Modifier.weight(1f)) {
@@ -409,8 +423,8 @@ fun FinanceScreen(onBack: () -> Unit) {
             if (e.kind == EntryKind.TRANSFER && e.exchangeRate != null) {
                 val target = state.allAccounts.find { it.id == e.transferAccountId }
                 if (target != null) {
-                    val received = transferCredit(e.amountMinor, currency, target.currency, e.exchangeRate)
-                    Text("→ ${target.name} · ${formatMoney(received, target.currency)}", color = FffMint, fontSize = 12.sp)
+                    val received = e.credit(source, target)
+                    Text("→ ${target.name} · ${formatMoney(received, target.currency, target.decimals)}", color = FffMint, fontSize = 12.sp)
                     Text("Курс ${e.exchangeRate} ${TransferPair(currency, target.currency).quote}", color = FffMuted, fontSize = 11.sp)
                 }
             }
@@ -418,7 +432,7 @@ fun FinanceScreen(onBack: () -> Unit) {
                 Text("${formatMoney(e.budgetAmountMinor,e.budgetCurrency)} · курс ${e.exchangeRate}", color=FffMint, fontSize=11.sp)
             }
             Text(SimpleDateFormat(pattern, Locale("ru")).format(Date(e.occurredAt)) + if(e.note.isBlank()) "" else " · ${e.note}", color=FffMuted, fontSize=11.sp, maxLines=1, overflow=TextOverflow.Ellipsis) }
-        Text((if(e.kind==EntryKind.INCOME) "+" else if(e.kind==EntryKind.EXPENSE) "−" else "") + formatMoney(e.amountMinor, currency), color=color, fontWeight=FontWeight.Bold)
+        Text((if(e.kind==EntryKind.INCOME) "+" else if(e.kind==EntryKind.EXPENSE) "−" else "") + formatMoney(e.amountMinor, currency, source.decimals), color=color, fontWeight=FontWeight.Bold)
         if(onEdit != null) IconButton(onClick=onEdit) { Icon(Icons.Rounded.Edit, "Редактировать", tint=FffMint) }
         if(onDelete != null) IconButton(onClick=onDelete) { Icon(Icons.Rounded.DeleteOutline, "Удалить", tint=Color(0xFFFF7C9B)) }
     }
@@ -436,10 +450,35 @@ fun FinanceScreen(onBack: () -> Unit) {
 @Composable private fun ErrorBanner(text: String, modifier: Modifier = Modifier) = Text(text,color=Color.White,fontSize=12.sp,modifier=modifier.fillMaxWidth().background(Color(0xFF8F2743)).padding(12.dp))
 @Composable private fun NoticeBanner(text: String, modifier: Modifier = Modifier) = Text(text,color=Color(0xFF07100D),fontSize=12.sp,modifier=modifier.fillMaxWidth().background(FffMint).padding(12.dp))
 
-@Composable private fun AccountDialog(error: String?, dismiss: () -> Unit, save: (String,String,String)->Unit) {
-    var name by remember { mutableStateOf("") }; var currency by remember { mutableStateOf("RUB") }; var balance by remember { mutableStateOf("") }; var submitted by remember { mutableStateOf(false) }
-    val nameError=if(submitted) requiredNameError(name) else null; val currencyError=if(submitted) currencyFieldError(currency) else null; val balanceError=if(submitted) moneyFieldError(balance,allowBlank=true,allowZero=true) else null
-    FormDialog("Новый счёт", error, dismiss, { submitted=true; if(requiredNameError(name)==null&&currencyFieldError(currency)==null&&moneyFieldError(balance,true,true)==null) save(name,currency,balance) }) { Field("Название",name,error=nameError){name=it}; Field("Валюта",currency,FffInputKind.CURRENCY,"Например RUB, USD или USDT",currencyError){currency=it}; Field("Начальный баланс",balance,FffInputKind.MONEY,"Например: 1250,50",balanceError){balance=it} }
+@Composable private fun PrecisionPicker(digits: Int, change: (Int) -> Unit) {
+    Text("Знаков после запятой", color = FffMuted)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ change(digits - 1) }, enabled = digits > 0) { Icon(Icons.Rounded.Remove, "Меньше") }
+        Text(digits.toString(), fontWeight = FontWeight.Bold)
+        IconButton({ change(digits + 1) }, enabled = digits < 8) { Icon(Icons.Rounded.Add, "Больше") }
+        Text(BigDecimal.ONE.setScale(digits).toPlainString().replace('.', ','), color = FffMint)
+    }
+}
+
+@Composable private fun AccountDialog(error: String?, dismiss: () -> Unit, save: (String,String,String,Int)->Unit) {
+    var name by remember { mutableStateOf("") }
+    var currency by remember { mutableStateOf("RUB") }
+    var balance by remember { mutableStateOf("") }
+    var digits by remember(currency.trim().uppercase() == "BTC") {
+        mutableStateOf(if (currency.trim().uppercase() == "BTC") 8 else 2)
+    }
+    var submitted by remember { mutableStateOf(false) }
+    val balanceError = moneyFieldError(balance, true, true, digits)
+    FormDialog("Новый счёт", error, dismiss, {
+        submitted = true
+        if (requiredNameError(name)==null && currencyFieldError(currency)==null && balanceError==null)
+            save(name,currency,balance,digits)
+    }) {
+        Field("Название",name,error=if(submitted) requiredNameError(name) else null){name=it}
+        Field("Валюта",currency,FffInputKind.CURRENCY,"RUB, USD, USDT, BTC",if(submitted) currencyFieldError(currency) else null){currency=it}
+        PrecisionPicker(digits) { digits = it }
+        Field("Начальный баланс",balance,FffInputKind.MONEY,error=if(submitted) balanceError else null){balance=it}
+    }
 }
 @Composable private fun CategoryDialog(state: FinanceUiState, dismiss: () -> Unit, save: (String,CategoryKind,Long?,String,Long?)->Unit) {
     var debit by remember { mutableStateOf<Long?>(null) }
@@ -488,8 +527,8 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
 
 @Composable private fun ExchangeField(exchange: Exchange, amount: String, rate: String, change: (String) -> Unit) {
     val (account, budget) = exchange
-    val minor = FinanceViewModel.parseMoney(amount)
-    val conversion = runCatching { convertedMinor(requireNotNull(minor), rate) }
+    val minor = FinanceViewModel.parseMoney(amount, account.decimals)
+    val conversion = runCatching { convertedMinor(requireNotNull(minor), rate, sourceDecimals = account.decimals) }
     Text("${account.name} · $amount ${account.currency}", fontWeight = FontWeight.Bold)
     Field("Курс · ${budget.currency} за 1 ${account.currency}", rate, FffInputKind.MONEY,
         error = if (rate.isNotEmpty() && minor != null) conversion.exceptionOrNull()?.message else null, onChange = change)
@@ -498,7 +537,7 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
     }
 }
 
-private data class TransferPair(val from: String, val to: String) {
+private data class TransferPair(val from: String, val to: String, val debitDigits: Int = 2, val creditDigits: Int = 2) {
     val quote: String get() = if (from == "RUB") "RUB за 1 $to" else "$to за 1 $from"
 }
 
@@ -506,7 +545,7 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
     if (kind != EntryKind.TRANSFER) return null
     val from = state.allAccounts.find { it.id == accountId } ?: return null
     val to = state.allAccounts.find { it.id == targetAccountId } ?: return null
-    return TransferPair(from.currency, to.currency).takeIf { it.from != it.to }
+    return TransferPair(from.currency, to.currency, from.decimals, to.decimals).takeIf { it.from != it.to }
 }
 
 @Composable private fun TransferFields(state: FinanceUiState, form: OperationFormState, amount: String,
@@ -515,12 +554,12 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
         { it.id }, { "${it.name} · ${it.currency}" }, error, select)
     val pair = form.transferPair(state) ?: return
     Field("Курс · ${pair.quote}", rate, FffInputKind.MONEY, onChange = change)
-    val minor = FinanceViewModel.parseMoney(amount) ?: return
+    val minor = FinanceViewModel.parseMoney(amount, pair.debitDigits) ?: return
     if (minor <= 0 || rate.isBlank()) return
-    val result = runCatching { transferCredit(minor, pair.from, pair.to, rate.trim()) }
+    val result = runCatching { transferCredit(minor, pair.from, pair.to, rate.trim(), pair.debitDigits, pair.creditDigits) }
     result.getOrNull()?.let {
-        Text("Списание · ${formatMoney(minor, pair.from)}", color = FffMuted)
-        Text("Зачисление · ${formatMoney(it, pair.to)}", color = FffMint, fontWeight = FontWeight.Bold)
+        Text("Списание · ${formatMoney(minor, pair.from, pair.debitDigits)}", color = FffMuted)
+        Text("Зачисление · ${formatMoney(it, pair.to, pair.creditDigits)}", color = FffMint, fontWeight = FontWeight.Bold)
     }
     result.exceptionOrNull()?.let { Text(it.message.orEmpty(), color = Color(0xFFFF8DA8)) }
 }
@@ -539,10 +578,10 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
         amountFocusRequester.requestFocus()
         keyboardController?.show()
     }
-    val amountError=if(submitted)moneyFieldError(amount,allowZero=false) else null;val accountError=if(submitted&&form.accountId==null)"Выберите счёт" else null;val categoryError:String?=null;val targetError=if(submitted&&form.kind==EntryKind.TRANSFER&&form.targetAccountId==null)"Выберите счёт назначения" else null
+    val amountError=if(submitted)moneyFieldError(amount,allowZero=false, decimals=state.digits(form.accountId)) else null;val accountError=if(submitted&&form.accountId==null)"Выберите счёт" else null;val categoryError:String?=null;val targetError=if(submitted&&form.kind==EntryKind.TRANSFER&&form.targetAccountId==null)"Выберите счёт назначения" else null
     fun submit(categoryId: Long? = form.categoryId) {
         submitted=true
-        val valid = moneyFieldError(amount,allowZero=false)==null && form.accountId!=null &&
+        val valid = moneyFieldError(amount,allowZero=false, decimals=state.digits(form.accountId))==null && form.accountId!=null &&
             (form.kind!=EntryKind.TRANSFER || form.targetAccountId!=null)
         if (valid && !saving) {
             val exchange = form.exchange(state)
@@ -557,7 +596,7 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
     }
     conversion?.let { exchange ->
         FffModal("Курс на момент покупки", { conversion = null; form = form.copy(accountId = previousAccount, categoryId = null) }, "Списать", { submit() },
-            confirmEnabled = !saving && runCatching { convertedMinor(requireNotNull(FinanceViewModel.parseMoney(amount)), rate) }.isSuccess,
+            confirmEnabled = !saving && runCatching { convertedMinor(requireNotNull(FinanceViewModel.parseMoney(amount, exchange.source.decimals)), rate, sourceDecimals = exchange.source.decimals) }.isSuccess,
             dismissEnabled = !saving) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ExchangeField(exchange, amount, rate) { rate = it }
@@ -594,11 +633,11 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
             return@remember mutableStateOf(entry.exchangeRate.orEmpty())
         mutableStateOf(if (exchange?.source?.id == entry.accountId && exchange.budget.currency == entry.budgetCurrency) entry.exchangeRate.orEmpty() else "")
     }
-    var amount by remember(entry.id) { mutableStateOf(BigDecimal.valueOf(entry.amountMinor, 2).stripTrailingZeros().toPlainString()) }
+    var amount by remember(entry.id) { mutableStateOf(BigDecimal.valueOf(entry.amountMinor, state.allAccounts.first { it.id == entry.accountId }.decimals).stripTrailingZeros().toPlainString()) }
     var note by remember(entry.id) { mutableStateOf(entry.note) }
     var date by remember(entry.id, zone) { mutableStateOf(java.time.Instant.ofEpochMilli(entry.occurredAt).atZone(zone).toLocalDate().toString()) }
     var submitted by remember(entry.id) { mutableStateOf(false) }
-    val amountError = if (submitted) moneyFieldError(amount, allowZero=false) else null
+    val amountError = if (submitted) moneyFieldError(amount, allowZero=false, decimals=state.digits(form.accountId)) else null
     val dateError = if (submitted) operationDateError(date) else null
     val accountError = if (submitted && form.accountId == null) "Выберите счёт" else null
     val targetError = if (submitted && form.kind == EntryKind.TRANSFER && form.targetAccountId == null) "Выберите счёт назначения" else null
@@ -689,7 +728,17 @@ internal fun dispatchCategoryChoice(category: CategoryEntity?, onOutOfBudget: ()
     if (category == null) onOutOfBudget() else onSelect(category.id)
 }
 
-private fun formatMoney(minor:Long,currencyCode:String="RUB"):String = runCatching { NumberFormat.getCurrencyInstance(Locale("ru","RU")).apply { currency=Currency.getInstance(currencyCode) }.format(BigDecimal.valueOf(minor,2)) }.getOrElse { "%.2f %s".format(minor/100.0,currencyCode) }
+private fun FinanceUiState.digits(id: Long?) = allAccounts.find { it.id == id }?.decimals ?: 2
+
+internal fun formatMoney(minor: Long, currencyCode: String = "RUB", digits: Int = 2): String {
+    val locale = Locale("ru","RU")
+    val unit = runCatching { Currency.getInstance(currencyCode) }.getOrNull()
+    val formatter = if (unit == null) NumberFormat.getNumberInstance(locale)
+        else NumberFormat.getCurrencyInstance(locale).apply { currency = unit }
+    formatter.maximumFractionDigits = digits
+    formatter.minimumFractionDigits = digits
+    return formatter.format(BigDecimal.valueOf(minor, digits)) + if (unit == null) " $currencyCode" else ""
+}
 private fun saturatedMoney(left: Long, right: Long): Long = if (Long.MAX_VALUE - left < right) Long.MAX_VALUE else left + right
 
 @Composable

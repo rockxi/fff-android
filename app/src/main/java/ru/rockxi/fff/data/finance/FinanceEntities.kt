@@ -33,6 +33,7 @@ data class AccountEntity(
     val balanceMinor: Long = 0,
     val archived: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "2") val decimals: Int = 2,
 )
 
 @Entity(
@@ -73,6 +74,7 @@ data class LedgerEntryEntity(
     val exchangeRate: String? = null,
     val budgetCurrency: String? = null,
     val budgetAmountMinor: Long? = null,
+    val creditDecimals: Int? = null,
 )
 
 internal fun List<LedgerEntryEntity>.forAccounts(ids: Set<Long>?): List<LedgerEntryEntity> =

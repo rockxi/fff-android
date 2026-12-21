@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [AccountEntity::class, BudgetEntity::class, BudgetAllocationEntity::class, CategoryEntity::class, LedgerEntryEntity::class], version = 5, exportSchema = false)
+@Database(entities = [AccountEntity::class, BudgetEntity::class, BudgetAllocationEntity::class, CategoryEntity::class, LedgerEntryEntity::class], version = 6, exportSchema = false)
 @TypeConverters(FinanceConverters::class)
 internal abstract class FinanceDatabase : RoomDatabase() {
     internal abstract fun financeDao(): FinanceDao
@@ -73,6 +73,13 @@ internal abstract class FinanceDatabase : RoomDatabase() {
                 installInvariantTrigger(db)
             }
         }
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN decimals INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE ledger_entries ADD COLUMN creditDecimals INTEGER")
+                db.execSQL("UPDATE ledger_entries SET creditDecimals=2 WHERE kind='TRANSFER'")
+            }
+        }
         @Volatile private var instance: FinanceDatabase? = null
         private val invariantCallback = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) = seedBudgets(db)
@@ -99,7 +106,7 @@ internal abstract class FinanceDatabase : RoomDatabase() {
         }
         fun get(context: Context): FinanceDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, FinanceDatabase::class.java, "fff-finance.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).addCallback(invariantCallback).build().also { instance = it }
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).addCallback(invariantCallback).build().also { instance = it }
         }
 
         fun inMemory(context: Context): FinanceDatabase =

@@ -14,6 +14,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import ru.rockxi.fff.data.finance.rescale
+import ru.rockxi.fff.data.finance.precision
 import ru.rockxi.fff.data.finance.AccountEntity
 import ru.rockxi.fff.data.finance.CategoryEntity
 import ru.rockxi.fff.data.finance.CategoryKind
@@ -46,7 +48,8 @@ internal interface FinanceStore {
     suspend fun budgetStatus(budgetId: Long, month: YearMonth): BudgetStatus
     suspend fun createBudget(name: String, currency: String): Long
     suspend fun allocate(budgetId: Long, month: YearMonth, amountMinor: Long)
-    suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long): Long
+    suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long, decimals: Int): Long
+    suspend fun setDecimals(id: Long, decimals: Int)
     suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long?): Long
     suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?)
     suspend fun archiveAccount(id: Long, archived: Boolean)
@@ -75,7 +78,8 @@ internal class RepositoryFinanceStore(private val repository: FinanceRepository)
     override suspend fun budgetStatus(budgetId: Long, month: YearMonth) = repository.budgetStatus(budgetId, month)
     override suspend fun createBudget(name: String, currency: String) = repository.createBudget(name, currency)
     override suspend fun allocate(budgetId: Long, month: YearMonth, amountMinor: Long) = repository.allocate(budgetId, month, amountMinor)
-    override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long) = repository.createAccount(name, currency, initialBalanceMinor)
+    override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long, decimals: Int) = repository.createAccount(name, currency, initialBalanceMinor, decimals)
+    override suspend fun setDecimals(id: Long, decimals: Int) = repository.setDecimals(id, decimals)
     override suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long?) = repository.createCategory(name, kind, budgetId, emoji, debitAccountId)
     override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?) = repository.updateCategory(id, name, budgetId, emoji, debitAccountId)
     override suspend fun archiveAccount(id: Long, archived: Boolean) = repository.archiveAccount(id, archived)
@@ -149,12 +153,17 @@ internal fun operationsTimeline(
     today: LocalDate = LocalDate.now(zone),
 ): OperationsTimeline {
     val accountsById = accounts.associateBy { it.id }
+    val scales = accounts.groupBy { it.currency }.mapValues { (_, rows) -> rows.maxOf { it.decimals } }
+    fun normalized(entry: LedgerEntryEntity): Long {
+        val account = accountsById.getValue(entry.accountId)
+        return rescale(entry.amountMinor, account.decimals, scales.getValue(account.currency))
+    }
     val sorted = entries.sortedWith(compareByDescending<LedgerEntryEntity> { it.occurredAt }.thenByDescending { it.id })
     val days = sorted.groupBy { java.time.Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() }
         .map { (date, values) ->
             val expenseTotals = values.asSequence()
                 .filter { it.kind == EntryKind.EXPENSE }
-                .mapNotNull { entry -> accountsById[entry.accountId]?.currency?.let { it to entry.amountMinor } }
+                .mapNotNull { entry -> accountsById[entry.accountId]?.currency?.let { it to normalized(entry) } }
                 .groupingBy { it.first }
                 .fold(0L) { total, (_, amount) -> saturatedAdd(total, amount) }
                 .toSortedMap()
@@ -167,7 +176,7 @@ internal fun operationsTimeline(
             it.kind == EntryKind.EXPENSE &&
                 accountsById[it.accountId]?.currency == currency &&
                 java.time.Instant.ofEpochMilli(it.occurredAt).atZone(zone).toLocalDate() == today
-        }.map { it.amountMinor }.fold(0L, ::saturatedAdd)
+        }.map { normalized(it) }.fold(0L, ::saturatedAdd)
     }
     return OperationsTimeline(days, totals)
 }
@@ -189,9 +198,9 @@ internal fun currencyFieldError(value: String): String? {
     else "Укажите код валюты, например RUB, USD или USDT"
 }
 
-internal fun moneyFieldError(value: String, allowBlank: Boolean = false, allowZero: Boolean): String? {
+internal fun moneyFieldError(value: String, allowBlank: Boolean = false, allowZero: Boolean, decimals: Int = 2): String? {
     if (allowBlank && value.isBlank()) return null
-    val minor = FinanceViewModel.parseMoney(value) ?: return "Введите корректную сумму"
+    val minor = FinanceViewModel.parseMoney(value, decimals) ?: return "Проверьте сумму. Знаков после запятой — $decimals"
     return when {
         allowZero && minor < 0 -> "Сумма не может быть отрицательной"
         !allowZero && minor <= 0 -> "Сумма должна быть больше нуля"
@@ -275,12 +284,14 @@ internal fun currencySummaries(
     entries: List<LedgerEntryEntity>,
 ): List<CurrencySummary> {
     return accounts.asSequence().map { it.currency }.distinct().sorted().map { currency ->
+        val scale = accounts.precision(currency)
+        val sources = accounts.associateBy { it.id }
         val currencyAccountIds = accounts.asSequence().filter { it.currency == currency }.map { it.id }.toSet()
         CurrencySummary(
             currency = currency,
-            balanceMinor = accounts.asSequence().filter { !it.archived && it.currency == currency }.map { it.balanceMinor }.fold(0L, ::saturatedAdd),
-            incomeMinor = entries.asSequence().filter { it.kind == EntryKind.INCOME && it.accountId in currencyAccountIds }.map { it.amountMinor }.fold(0L, ::saturatedAdd),
-            expenseMinor = entries.asSequence().filter { it.kind == EntryKind.EXPENSE && it.accountId in currencyAccountIds }.map { it.amountMinor }.fold(0L, ::saturatedAdd),
+            balanceMinor = accounts.asSequence().filter { !it.archived && it.currency == currency }.map { rescale(it.balanceMinor, it.decimals, scale) }.fold(0L, ::saturatedAdd),
+            incomeMinor = entries.asSequence().filter { it.kind == EntryKind.INCOME && it.accountId in currencyAccountIds }.map { rescale(it.amountMinor, sources.getValue(it.accountId).decimals, scale) }.fold(0L, ::saturatedAdd),
+            expenseMinor = entries.asSequence().filter { it.kind == EntryKind.EXPENSE && it.accountId in currencyAccountIds }.map { rescale(it.amountMinor, sources.getValue(it.accountId).decimals, scale) }.fold(0L, ::saturatedAdd),
         )
     }.toList()
 }
@@ -385,10 +396,16 @@ internal class FinanceViewModel(
         }
     }
 
-    fun createAccount(name: String, currency: String, opening: String, done: (Boolean) -> Unit = {}) {
-        val amount = parseMoney(opening.ifBlank { "0" }) ?: return invalid("Введите корректный начальный баланс", done)
-        launchAction(done = done) { store.createAccount(name, currency, amount); reloadCurrentState() }
+    fun createAccount(name: String, currency: String, opening: String, decimals: Int = 2, done: (Boolean) -> Unit = {}) {
+        val amount = parseMoney(opening.ifBlank { "0" }, decimals) ?: return invalid("Введите корректный начальный баланс", done)
+        launchAction(done = done) { store.createAccount(name, currency, amount, decimals); reloadCurrentState() }
     }
+
+    fun setDecimals(id: Long, decimals: Int, done: (Boolean) -> Unit) {
+        launchAction(done = done) { store.setDecimals(id, decimals); reloadCurrentState() }
+    }
+
+    private fun decimals(id: Long?) = mutableState.value.allAccounts.find { it.id == id }?.decimals ?: 2
 
     fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long? = null, done: (Boolean) -> Unit = {}) {
         launchAction(done = done) { store.createCategory(name, kind, budgetId, emoji, debitAccountId); reloadCurrentState() }
@@ -429,7 +446,7 @@ internal class FinanceViewModel(
     fun updateEntry(entry: LedgerEntryEntity, kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetAccountId: Long?, note: String, occurredAt: Long, rate: String? = null, done: (Boolean) -> Unit = {}) {
         launchAction(done = done) {
             val source = requireNotNull(accountId) { "Выберите счёт" }
-            val minor = requireNotNull(parseMoney(amount)) { "Введите корректную сумму" }
+            val minor = requireNotNull(parseMoney(amount, decimals(source))) { "Введите корректную сумму" }
             store.updateEntry(entry.id, kind, source, categoryId, targetAccountId, minor, note, occurredAt, rate)
             reloadCurrentState()
         }
@@ -494,7 +511,7 @@ internal class FinanceViewModel(
     }
 
     fun addEntry(kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetId: Long?, note: String, rate: String? = null, done: (Boolean) -> Unit = {}) {
-        val minor = parseMoney(amount) ?: return invalid("Введите положительную сумму, например 1250,50", done)
+        val minor = parseMoney(amount, decimals(accountId)) ?: return invalid("Введите положительную сумму, например 1250,50", done)
         if (minor <= 0 || accountId == null) return invalid("Выберите счёт и укажите положительную сумму", done)
         if (kind == EntryKind.TRANSFER && targetId == null) return invalid("Выберите счёт назначения", done)
         launchAction(done = done) {
@@ -561,9 +578,9 @@ internal class FinanceViewModel(
     }
 
     companion object {
-        internal fun parseMoney(value: String): Long? = runCatching {
+        internal fun parseMoney(value: String, decimals: Int = 2): Long? = runCatching {
             val normalized = value.trim().replace(" ", "").replace(',', '.')
-            BigDecimal(normalized).setScale(2, RoundingMode.UNNECESSARY).movePointRight(2).longValueExact()
+            BigDecimal(normalized).setScale(decimals, RoundingMode.UNNECESSARY).movePointRight(decimals).longValueExact()
         }.getOrNull()
         fun factory(store: FinanceStore) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = FinanceViewModel(store) as T

@@ -406,6 +406,14 @@ fun FinanceScreen(onBack: () -> Unit) {
         val pattern = if(showDate) "dd MMM, HH:mm" else "HH:mm"
         Column(Modifier.weight(1f)) {
             Text(title, maxLines=1, overflow=TextOverflow.Ellipsis)
+            if (e.kind == EntryKind.TRANSFER && e.exchangeRate != null) {
+                val target = state.allAccounts.find { it.id == e.transferAccountId }
+                if (target != null) {
+                    val received = transferCredit(e.amountMinor, currency, target.currency, e.exchangeRate)
+                    Text("→ ${target.name} · ${formatMoney(received, target.currency)}", color = FffMint, fontSize = 12.sp)
+                    Text("Курс ${e.exchangeRate} ${TransferPair(currency, target.currency).quote}", color = FffMuted, fontSize = 11.sp)
+                }
+            }
             if (e.budgetAmountMinor != null && e.budgetCurrency != null) {
                 Text("${formatMoney(e.budgetAmountMinor,e.budgetCurrency)} · курс ${e.exchangeRate}", color=FffMint, fontSize=11.sp)
             }
@@ -431,7 +439,7 @@ fun FinanceScreen(onBack: () -> Unit) {
 @Composable private fun AccountDialog(error: String?, dismiss: () -> Unit, save: (String,String,String)->Unit) {
     var name by remember { mutableStateOf("") }; var currency by remember { mutableStateOf("RUB") }; var balance by remember { mutableStateOf("") }; var submitted by remember { mutableStateOf(false) }
     val nameError=if(submitted) requiredNameError(name) else null; val currencyError=if(submitted) currencyFieldError(currency) else null; val balanceError=if(submitted) moneyFieldError(balance,allowBlank=true,allowZero=true) else null
-    FormDialog("Новый счёт", error, dismiss, { submitted=true; if(requiredNameError(name)==null&&currencyFieldError(currency)==null&&moneyFieldError(balance,true,true)==null) save(name,currency,balance) }) { Field("Название",name,error=nameError){name=it}; Field("Валюта (RUB, USD…)",currency,FffInputKind.CURRENCY,"Три буквы, например RUB",currencyError){currency=it}; Field("Начальный баланс",balance,FffInputKind.MONEY,"Например: 1250,50",balanceError){balance=it} }
+    FormDialog("Новый счёт", error, dismiss, { submitted=true; if(requiredNameError(name)==null&&currencyFieldError(currency)==null&&moneyFieldError(balance,true,true)==null) save(name,currency,balance) }) { Field("Название",name,error=nameError){name=it}; Field("Валюта",currency,FffInputKind.CURRENCY,"Например RUB, USD или USDT",currencyError){currency=it}; Field("Начальный баланс",balance,FffInputKind.MONEY,"Например: 1250,50",balanceError){balance=it} }
 }
 @Composable private fun CategoryDialog(state: FinanceUiState, dismiss: () -> Unit, save: (String,CategoryKind,Long?,String,Long?)->Unit) {
     var debit by remember { mutableStateOf<Long?>(null) }
@@ -453,7 +461,7 @@ fun FinanceScreen(onBack: () -> Unit) {
         BudgetAssignmentList(state.budgets,budget){budget=it}
     }
 }
-@Composable private fun BudgetDialog(error:String?,dismiss:()->Unit,save:(String,String)->Unit){var name by remember{mutableStateOf("")};var currency by remember{mutableStateOf("RUB")};var submitted by remember{mutableStateOf(false)};val nameError=if(submitted) requiredNameError(name) else null;val currencyError=if(submitted) currencyFieldError(currency) else null;FormDialog("Новый бюджет",error,dismiss,{submitted=true;if(requiredNameError(name)==null&&currencyFieldError(currency)==null)save(name,currency)}){Field("Название",name,error=nameError){name=it};Field("Валюта",currency,FffInputKind.CURRENCY,"Три буквы, например RUB",currencyError){currency=it}}}
+@Composable private fun BudgetDialog(error:String?,dismiss:()->Unit,save:(String,String)->Unit){var name by remember{mutableStateOf("")};var currency by remember{mutableStateOf("RUB")};var submitted by remember{mutableStateOf(false)};val nameError=if(submitted) requiredNameError(name) else null;val currencyError=if(submitted) currencyFieldError(currency) else null;FormDialog("Новый бюджет",error,dismiss,{submitted=true;if(requiredNameError(name)==null&&currencyFieldError(currency)==null)save(name,currency)}){Field("Название",name,error=nameError){name=it};Field("Валюта",currency,FffInputKind.CURRENCY,"Например RUB, USD или USDT",currencyError){currency=it}}}
 @Composable private fun AllocationDialog(state:FinanceUiState,dismiss:()->Unit,save:(Long?,String)->Unit){var budget by remember{mutableStateOf<Long?>(state.budgets.firstOrNull()?.id)};var amount by remember{mutableStateOf("")};var submitted by remember{mutableStateOf(false)};val budgetError=if(submitted&&budget==null)"Выберите бюджет" else null;val amountError=if(submitted)moneyFieldError(amount,allowZero=true) else null;FormDialog("Бюджет на месяц",state.error,dismiss,{submitted=true;if(budget!=null&&moneyFieldError(amount,allowZero=true)==null)save(budget,amount)}){SelectList("Бюджет",state.budgets,budget,{it.id},{"${it.name} · ${it.currency}"},budgetError){budget=it};Field("Сумма",amount,FffInputKind.MONEY,"Например: 25000",amountError){amount=it}}}
 @Composable private fun DebitAccountPicker(state: FinanceUiState, selected: Long?, select: (Long?) -> Unit) {
     Text("Счёт списания", color=FffMuted, fontSize=12.sp)
@@ -490,12 +498,40 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
     }
 }
 
+private data class TransferPair(val from: String, val to: String) {
+    val quote: String get() = if (from == "RUB") "RUB за 1 $to" else "$to за 1 $from"
+}
+
+private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair? {
+    if (kind != EntryKind.TRANSFER) return null
+    val from = state.allAccounts.find { it.id == accountId } ?: return null
+    val to = state.allAccounts.find { it.id == targetAccountId } ?: return null
+    return TransferPair(from.currency, to.currency).takeIf { it.from != it.to }
+}
+
+@Composable private fun TransferFields(state: FinanceUiState, form: OperationFormState, amount: String,
+    rate: String, error: String?, select: (Long) -> Unit, change: (String) -> Unit) {
+    SelectList("Счёт назначения", form.transferTargets(state.accounts), form.targetAccountId,
+        { it.id }, { "${it.name} · ${it.currency}" }, error, select)
+    val pair = form.transferPair(state) ?: return
+    Field("Курс · ${pair.quote}", rate, FffInputKind.MONEY, onChange = change)
+    val minor = FinanceViewModel.parseMoney(amount) ?: return
+    if (minor <= 0 || rate.isBlank()) return
+    val result = runCatching { transferCredit(minor, pair.from, pair.to, rate.trim()) }
+    result.getOrNull()?.let {
+        Text("Списание · ${formatMoney(minor, pair.from)}", color = FffMuted)
+        Text("Зачисление · ${formatMoney(it, pair.to)}", color = FffMint, fontWeight = FontWeight.Bold)
+    }
+    result.exceptionOrNull()?.let { Text(it.message.orEmpty(), color = Color(0xFFFF8DA8)) }
+}
+
 @Composable private fun EntryDialog(state: FinanceUiState, dismiss: () -> Unit, save:(EntryKind,String,Long?,Long?,Long?,String,String?,(Boolean)->Unit)->Unit) {
     var rate by remember { mutableStateOf("") }
     var conversion by remember { mutableStateOf<Exchange?>(null) }
     var previousAccount by remember { mutableStateOf<Long?>(null) }
     val allowed = availableEntryKinds(state)
     var form by remember { mutableStateOf(OperationFormState(kind = allowed.firstOrNull() ?: EntryKind.EXPENSE, accountId = state.accounts.firstOrNull()?.id)) }; var amount by remember { mutableStateOf("") }; var note by remember { mutableStateOf("") }
+    var transferRate by remember(form.accountId, form.targetAccountId) { mutableStateOf("") }
     val cats = form.categories(state); var submitted by remember { mutableStateOf(false) }; var saving by remember { mutableStateOf(false) }
     val amountFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -516,7 +552,7 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
                 return
             }
             saving=true
-            save(form.kind,amount,form.accountId,categoryId,form.targetAccountId,note,rate.takeIf { exchange != null }) { success -> if (!success) saving=false }
+            save(form.kind,amount,form.accountId,categoryId,form.targetAccountId,note,if (form.kind == EntryKind.TRANSFER) transferRate else rate.takeIf { exchange != null }) { success -> if (!success) saving=false }
         }
     }
     conversion?.let { exchange ->
@@ -539,8 +575,9 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
         dismissEnabled=!saving,
     ) { Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         ChoiceRow(listOf("Расход" to EntryKind.EXPENSE,"Доход" to EntryKind.INCOME,"Перевод" to EntryKind.TRANSFER).filter { it.second in allowed },form.kind){form=form.selectKind(it)}
-        Field("Сумма",amount,FffInputKind.MONEY,"Например: 1250,50",amountError,Modifier.focusRequester(amountFocusRequester)){amount=it}; SelectList("Счёт",state.accounts,form.accountId,{it.id},{"${it.name} · ${it.currency}"},accountError){form=form.selectSource(it,state)}
-        if(form.kind==EntryKind.TRANSFER) SelectList("Счёт назначения",form.transferTargets(state.accounts),form.targetAccountId,{it.id},{it.name},targetError){form=form.copy(targetAccountId=it)}
+        Field(if (form.kind == EntryKind.TRANSFER) "Сумма списания" else "Сумма",amount,FffInputKind.MONEY,"Например: 1250,50",amountError,Modifier.focusRequester(amountFocusRequester)){amount=it}; SelectList("Счёт",state.accounts,form.accountId,{it.id},{"${it.name} · ${it.currency}"},accountError){form=form.selectSource(it,state)}
+        if (form.kind == EntryKind.TRANSFER) TransferFields(state, form, amount, transferRate, targetError,
+            { form = form.copy(targetAccountId = it) }, { transferRate = it })
         Field("Комментарий (необязательно)",note){note=it}
         if(form.kind!=EntryKind.TRANSFER) CategoryTiles(state.accounts, cats, form.categoryId, categoryError, onOutOfBudget = { form=form.copy(categoryId=null); submit(null) }) { categoryId -> previousAccount = form.accountId; form=form.choose(state,categoryId); submit(categoryId) }
         if(state.error!=null) Text(state.error,color=Color(0xFFFF8DA8),fontSize=12.sp,lineHeight=17.sp)
@@ -551,7 +588,10 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
     val zone = remember { java.time.ZoneId.systemDefault() }
     var form by remember(entry.id) { mutableStateOf(OperationFormState(entry.kind, entry.accountId, entry.categoryId, entry.transferAccountId)) }
     val exchange = form.exchange(state)
-    var rate by remember(entry.id, exchange) {
+    val pair = form.transferPair(state)
+    var rate by remember(entry.id, exchange, pair) {
+        if (pair != null && form.accountId == entry.accountId && form.targetAccountId == entry.transferAccountId)
+            return@remember mutableStateOf(entry.exchangeRate.orEmpty())
         mutableStateOf(if (exchange?.source?.id == entry.accountId && exchange.budget.currency == entry.budgetCurrency) entry.exchangeRate.orEmpty() else "")
     }
     var amount by remember(entry.id) { mutableStateOf(BigDecimal.valueOf(entry.amountMinor, 2).stripTrailingZeros().toPlainString()) }
@@ -567,7 +607,7 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
         if (amountError == null && operationDateError(date) == null && form.accountId != null && (form.kind != EntryKind.TRANSFER || form.targetAccountId != null)) {
             val localDate = java.time.LocalDate.parse(date)
             val oldTime = java.time.Instant.ofEpochMilli(entry.occurredAt).atZone(zone).toLocalTime()
-            save(form.kind, amount, form.accountId, form.categoryId, form.targetAccountId, note, localDate.atTime(oldTime).atZone(zone).toInstant().toEpochMilli(), rate.takeIf { exchange != null })
+            save(form.kind, amount, form.accountId, form.categoryId, form.targetAccountId, note, localDate.atTime(oldTime).atZone(zone).toInstant().toEpochMilli(), rate.takeIf { exchange != null || pair != null })
         }
     }) { Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(10.dp)) {
         ChoiceRow(listOf("Расход" to EntryKind.EXPENSE,"Доход" to EntryKind.INCOME,"Перевод" to EntryKind.TRANSFER), form.kind) { form = form.selectKind(it).selectSource(form.accountId, state) }
@@ -575,7 +615,8 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
         if (exchange != null) ExchangeField(exchange, amount, rate) { rate=it }
         Field("Дата (ГГГГ-ММ-ДД)", date, support="Например: 2026-09-11", error=dateError) { date=it }
         SelectList("Счёт", state.accounts, form.accountId, {it.id}, {"${it.name} · ${it.currency}"}, accountError) { form=form.selectSource(it,state) }
-        if(form.kind==EntryKind.TRANSFER) SelectList("Счёт назначения",form.transferTargets(state.accounts),form.targetAccountId,{it.id},{it.name},targetError){form=form.copy(targetAccountId=it)}
+        if (form.kind == EntryKind.TRANSFER) TransferFields(state, form, amount, rate, targetError,
+            { form = form.copy(targetAccountId = it) }, { rate = it })
         Field("Комментарий (необязательно)",note){note=it}
         if(form.kind!=EntryKind.TRANSFER) CategoryTiles(state.accounts, form.categories(state), form.categoryId, onOutOfBudget={form=form.copy(categoryId=null)}) { form=form.choose(state,it) }
         state.error?.let { Text(it,color=Color(0xFFFF8DA8),fontSize=12.sp) }

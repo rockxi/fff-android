@@ -35,7 +35,7 @@ import java.io.OutputStream
 import java.time.ZoneId
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import java.util.Currency
+import ru.rockxi.fff.data.finance.validFinanceCurrency
 
 internal interface FinanceStore {
     suspend fun accounts(includeArchived: Boolean = false): List<AccountEntity>
@@ -63,7 +63,7 @@ internal interface FinanceStore {
     suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>? = null): String
     suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long
     suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?): Long
-    suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long
+    suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String, rate: String?): Long
 }
 
 internal class RepositoryFinanceStore(private val repository: FinanceRepository) : FinanceStore {
@@ -93,7 +93,7 @@ internal class RepositoryFinanceStore(private val repository: FinanceRepository)
         repository.exportAnalytics(range, format, accountIds = accountIds)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String) = repository.addIncome(accountId, categoryId, amountMinor, note)
     override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?) = repository.addExpense(accountId, categoryId, amountMinor, note, rate = rate)
-    override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String) = repository.transfer(fromAccountId, toAccountId, amountMinor, note)
+    override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String, rate: String?) = repository.transfer(fromAccountId, toAccountId, amountMinor, note, rate = rate)
 }
 
 internal data class FinanceUiState(
@@ -185,8 +185,8 @@ internal fun requiredNameError(value: String): String? =
 
 internal fun currencyFieldError(value: String): String? {
     val normalized = value.trim().uppercase()
-    return if (normalized.length == 3 && runCatching { Currency.getInstance(normalized) }.isSuccess) null
-    else "Укажите валюту: RUB, USD…"
+    return if (validFinanceCurrency(normalized)) null
+    else "Укажите код валюты, например RUB, USD или USDT"
 }
 
 internal fun moneyFieldError(value: String, allowBlank: Boolean = false, allowZero: Boolean): String? {
@@ -245,7 +245,7 @@ internal data class OperationFormState(
     fun selectKind(value: EntryKind): OperationFormState = copy(kind = value, categoryId = null, targetAccountId = null)
     fun transferTargets(accounts: List<AccountEntity>): List<AccountEntity> {
         val source = accounts.firstOrNull { it.id == accountId } ?: return emptyList()
-        return accounts.filter { !it.archived && it.id != source.id && it.currency == source.currency }
+        return accounts.filter { !it.archived && it.id != source.id }
     }
     fun categories(state: FinanceUiState): List<CategoryEntity> =
         if (kind == EntryKind.EXPENSE) expenseCategoriesFor(state, accountId) else state.incomeCategories
@@ -267,7 +267,7 @@ internal fun availableEntryKinds(state: FinanceUiState): Set<EntryKind> = buildS
         add(EntryKind.EXPENSE)
         add(EntryKind.INCOME)
     }
-    if (state.accounts.groupBy { it.currency }.any { it.value.size >= 2 }) add(EntryKind.TRANSFER)
+    if (state.accounts.count { !it.archived } >= 2) add(EntryKind.TRANSFER)
 }
 
 internal fun currencySummaries(
@@ -501,7 +501,7 @@ internal class FinanceViewModel(
             when (kind) {
                 EntryKind.INCOME -> store.addIncome(accountId, categoryId, minor, note)
                 EntryKind.EXPENSE -> store.addExpense(accountId, categoryId, minor, note, rate)
-                EntryKind.TRANSFER -> store.transfer(accountId, targetId!!, minor, note)
+                EntryKind.TRANSFER -> store.transfer(accountId, targetId!!, minor, note, rate)
             }
             reloadCurrentState()
         }

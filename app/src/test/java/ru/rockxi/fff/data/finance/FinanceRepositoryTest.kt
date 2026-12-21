@@ -55,6 +55,34 @@ class FinanceRepositoryTest {
         assertEquals(0L, repo.budgetStatus(budget, month, ZoneOffset.UTC).spentMinor)
     }
 
+    @Test fun exchangeTransferRoundTripsAndReversesBothCurrencies() = runBlocking {
+        val rub = repo.createAccount("Карта", "RUB", 2_000_000)
+        val usd = repo.createAccount("Доллары", "USD")
+        val usdt = repo.createAccount("Кошелёк", "usdt")
+        assertEquals("USDT", repo.accounts().single { it.id == usdt }.currency)
+        for (invalid in listOf(null, "0", "-1", "1e3", "92,1.2")) {
+            assertFails { repo.transfer(rub, usd, 925000, rate = invalid) }
+        }
+        val id = repo.transfer(rub, usd, 925000, rate = "92,50")
+        suspend fun balance(account: Long) = repo.accounts().single { it.id == account }.balanceMinor
+        assertEquals(1_075_000L, balance(rub))
+        assertEquals(10000L, balance(usd))
+        repo.restoreBackup(repo.exportBackup())
+        assertEquals("92.50", repo.entries().single().exchangeRate)
+        assertFails { repo.updateEntry(id, EntryKind.TRANSFER, rub, null, usdt, 925000, "", 1L, "0") }
+        assertEquals(10000L, balance(usd))
+        val changed = repo.updateEntry(id, EntryKind.TRANSFER, rub, null, usdt, 900000, "", 1L, "90")
+        assertEquals(0L, balance(usd))
+        assertEquals(10000L, balance(usdt))
+        val reverse = repo.transfer(usdt, rub, 101, rate = "90.5")
+        assertEquals(1_109_141L, balance(rub))
+        repo.deleteEntry(reverse)
+        repo.deleteEntry(changed)
+        assertEquals(2_000_000L, balance(rub))
+        assertEquals(0L, balance(usdt))
+        assertEquals(9950L, transferCredit(10000, "USD", "USDT", "0.995"))
+    }
+
     @After fun tearDown() = db.close()
 
     @Test fun accountAndCategoryCrudIncludingArchive() = runBlocking {

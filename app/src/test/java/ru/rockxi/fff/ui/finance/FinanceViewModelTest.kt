@@ -206,26 +206,26 @@ class FinanceViewModelTest {
         assertEquals(1_965_00, usd.netMinor)
     }
 
-    @Test fun `transfer targets share source currency and source change clears stale target`() {
+    @Test fun `transfer targets include foreign accounts and source change clears stale target`() {
         val accounts = listOf(
             AccountEntity(1, "RUB 1", "RUB"), AccountEntity(2, "RUB 2", "RUB"),
             AccountEntity(3, "USD 1", "USD"), AccountEntity(4, "USD 2", "USD"),
         )
         val rubForm = OperationFormState(EntryKind.TRANSFER, 1, targetAccountId = 2)
-        assertEquals(listOf(2L), rubForm.transferTargets(accounts).map { it.id })
+        assertEquals(listOf(2L,3L,4L), rubForm.transferTargets(accounts).map { it.id })
         val usdForm = rubForm.selectSource(3)
         assertNull(usdForm.targetAccountId)
-        assertEquals(listOf(4L), usdForm.transferTargets(accounts).map { it.id })
+        assertEquals(listOf(1L,2L,4L), usdForm.transferTargets(accounts).map { it.id })
     }
 
-    @Test fun `transfer is unavailable without same currency pair`() {
+    @Test fun `transfer is available for a mixed currency pair`() {
         val state = FinanceUiState(
             loading = false,
             accounts = listOf(AccountEntity(1, "RUB", "RUB"), AccountEntity(2, "USD", "USD")),
             expenseCategories = listOf(CategoryEntity(1, "Еда", CategoryKind.EXPENSE, budgetId = 1)),
             budgets = listOf(BudgetEntity(1, "Общие", "RUB")),
         )
-        assertEquals(setOf(EntryKind.INCOME, EntryKind.EXPENSE), availableEntryKinds(state))
+        assertEquals(setOf(EntryKind.INCOME, EntryKind.EXPENSE, EntryKind.TRANSFER), availableEntryKinds(state))
         assertTrue(EntryKind.TRANSFER in availableEntryKinds(state.copy(accounts = state.accounts + AccountEntity(3, "RUB 2", "RUB"))))
     }
 
@@ -478,6 +478,6 @@ private class FakeStore : FinanceStore {
         FinanceReportExporter.export(analytics(range, accountIds), format)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long = add(EntryKind.INCOME,accountId,categoryId,null,amountMinor,note)
     override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?): Long = add(EntryKind.EXPENSE,accountId,categoryId,null,amountMinor,note)
-    override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long = add(EntryKind.TRANSFER,fromAccountId,null,toAccountId,amountMinor,note)
+    override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String, rate: String?): Long = add(EntryKind.TRANSFER,fromAccountId,null,toAccountId,amountMinor,note)
     private fun add(kind:EntryKind,account:Long,category:Long?,target:Long?,amount:Long,note:String):Long { val id=(entries.size+1).toLong(); entries += LedgerEntryEntity(id,kind,amount,account,target,category,note); return id }
 }

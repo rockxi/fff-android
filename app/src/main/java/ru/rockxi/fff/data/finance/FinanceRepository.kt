@@ -17,7 +17,7 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         require(name.isNotBlank()) { "Account name is required" }
         require(initialBalanceMinor >= 0) { "Initial balance cannot be negative" }
         val normalized = currency.trim().uppercase()
-        require(runCatching { Currency.getInstance(normalized) }.isSuccess) { "Invalid currency" }
+        require(validFinanceCurrency(normalized)) { "Invalid currency" }
         return dao.insertAccount(AccountEntity(name = name.trim(), currency = normalized, balanceMinor = initialBalanceMinor))
     }
 
@@ -69,7 +69,7 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
     suspend fun createBudget(name: String, currency: String): Long {
         require(name.isNotBlank()) { "Budget name is required" }
         val normalized = currency.trim().uppercase()
-        require(runCatching { Currency.getInstance(normalized) }.isSuccess) { "Invalid currency" }
+        require(validFinanceCurrency(normalized)) { "Invalid currency" }
         return dao.insertBudget(BudgetEntity(name = name.trim(), currency = normalized))
     }
 
@@ -127,7 +127,8 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
             EntryKind.TRANSFER -> {
                 val target = requireNotNull(entry.transferAccountId?.let { dao.account(it) }) { "Счёт назначения не найден" }
                 requireBalanceUpdated(source.id, exactBalance(source.balanceMinor, entry.amountMinor))
-                requireBalanceUpdated(target.id, exactBalance(target.balanceMinor, -entry.amountMinor))
+                val credit = transferCredit(entry.amountMinor, source.currency, target.currency, entry.exchangeRate)
+                requireBalanceUpdated(target.id, exactBalance(target.balanceMinor, -credit))
             }
         }
         require(dao.deleteEntry(id) == 1) { "Операция не найдена" }
@@ -149,7 +150,7 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         when (kind) {
             EntryKind.INCOME -> addIncome(accountId, categoryId, amountMinor, note, occurredAt)
             EntryKind.EXPENSE -> addCategorized(kind, accountId, categoryId, amountMinor, note, occurredAt, rate)
-            EntryKind.TRANSFER -> transfer(accountId, requireNotNull(transferAccountId) { "Выберите счёт назначения" }, amountMinor, note, occurredAt)
+            EntryKind.TRANSFER -> transfer(accountId, requireNotNull(transferAccountId) { "Выберите счёт назначения" }, amountMinor, note, occurredAt, rate)
         }
     }
 
@@ -220,7 +221,12 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
             val kind = parseEntryKind(it.kind)
             if (kind == EntryKind.TRANSFER) {
                 require(it.transferAccountId in accountIds && it.transferAccountId != it.accountId && it.categoryId == null) { "Некорректный перевод в копии" }
-                require(accountsById.getValue(it.accountId).currency == accountsById.getValue(it.transferAccountId!!).currency) { "Валюты перевода не совпадают" }
+                val from = accountsById.getValue(it.accountId).currency
+                val to = accountsById.getValue(requireNotNull(it.transferAccountId)).currency
+                require(it.budgetCurrency == null && (from != to || it.exchangeRate == null))
+                transferCredit(it.amountMinor, from, to, it.exchangeRate)
+                return@map LedgerEntryEntity(it.id, kind, it.amountMinor, it.accountId, it.transferAccountId,
+                    note = it.note, occurredAt = it.occurredAt, exchangeRate = it.exchangeRate)
             } else {
                 require(it.transferAccountId == null) { "Некорректная категория операции" }
                 it.categoryId?.let { categoryId ->
@@ -277,22 +283,23 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         dao.insertEntry(LedgerEntryEntity(kind = kind, amountMinor = amountMinor, accountId = accountId, categoryId = categoryId, note = note.trim(), occurredAt = occurredAt, exchangeRate = exchange, budgetCurrency = target, budgetAmountMinor = converted))
     }
 
-    suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String = "", occurredAt: Long = System.currentTimeMillis()): Long = database.withTransaction {
+    suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String = "", occurredAt: Long = System.currentTimeMillis(), rate: String? = null): Long = database.withTransaction {
         require(amountMinor > 0) { "Amount must be positive" }
         require(fromAccountId != toAccountId) { "Transfer accounts must differ" }
         val from = requireNotNull(dao.account(fromAccountId)) { "Source account not found" }
         val to = requireNotNull(dao.account(toAccountId)) { "Destination account not found" }
         require(!from.archived && !to.archived) { "Account is archived" }
-        require(from.currency == to.currency) { "Transfer currencies must match" }
+        val exchange = rate?.takeIf { from.currency != to.currency }?.trim()?.replace(',', '.')
+        val credit = transferCredit(amountMinor, from.currency, to.currency, exchange)
         val fromBalance = try { Math.subtractExact(from.balanceMinor, amountMinor) } catch (_: ArithmeticException) {
             throw IllegalArgumentException("Source balance overflow")
         }
-        val toBalance = try { Math.addExact(to.balanceMinor, amountMinor) } catch (_: ArithmeticException) {
+        val toBalance = try { Math.addExact(to.balanceMinor, credit) } catch (_: ArithmeticException) {
             throw IllegalArgumentException("Destination balance overflow")
         }
         dao.setBalance(fromAccountId, fromBalance)
         dao.setBalance(toAccountId, toBalance)
-        dao.insertEntry(LedgerEntryEntity(kind = EntryKind.TRANSFER, amountMinor = amountMinor, accountId = fromAccountId, transferAccountId = toAccountId, note = note.trim(), occurredAt = occurredAt))
+        dao.insertEntry(LedgerEntryEntity(kind = EntryKind.TRANSFER, amountMinor = amountMinor, accountId = fromAccountId, transferAccountId = toAccountId, note = note.trim(), occurredAt = occurredAt, exchangeRate = exchange))
     }
 
     suspend fun accounts(includeArchived: Boolean = false) = dao.accounts(includeArchived)
@@ -338,7 +345,7 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
 
     private fun normalizeCurrency(value: String): String {
         val normalized = value.trim().uppercase()
-        require(runCatching { Currency.getInstance(normalized) }.isSuccess) { "Некорректная валюта в копии" }
+        require(validFinanceCurrency(normalized)) { "Некорректная валюта в копии" }
         return normalized
     }
 
@@ -371,10 +378,21 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
     private companion object { const val MAX_BACKUP_CHARS = 16 * 1024 * 1024 }
 }
 
-internal fun convertedMinor(amount: Long, rate: String): Long {
+internal fun validFinanceCurrency(code: String) =
+    code == "USDT" || (code.length == 3 && runCatching { Currency.getInstance(code) }.isSuccess)
+
+// RUB pairs are always quoted in rubles per foreign unit, including on reversal.
+internal fun transferCredit(amount: Long, from: String, to: String, rate: String?): Long {
+    if (from == to) return amount
+    return convertedMinor(amount, requireNotNull(rate) { "Укажите курс обмена" }, divide = from == "RUB")
+}
+
+internal fun convertedMinor(amount: Long, rate: String, divide: Boolean = false): Long {
     require(rate.matches(Regex("[0-9]{1,12}([.,][0-9]{1,12})?"))) { "Укажите курс больше нуля, до 12 знаков после запятой" }
     val decimal = rate.replace(',', '.').toBigDecimal()
-    val rounded = decimal.multiply(amount.toBigDecimal()).setScale(0, java.math.RoundingMode.HALF_UP)
+    require(decimal.signum() > 0) { "Курс должен быть больше нуля" }
+    val rounded = if (divide) amount.toBigDecimal().divide(decimal, 0, java.math.RoundingMode.HALF_UP)
+        else decimal.multiply(amount.toBigDecimal()).setScale(0, java.math.RoundingMode.HALF_UP)
     require(rounded.signum() > 0 && rounded <= Long.MAX_VALUE.toBigDecimal()) { "Проверьте курс и сумму списания" }
     return rounded.longValueExact()
 }

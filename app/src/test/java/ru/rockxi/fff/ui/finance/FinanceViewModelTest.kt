@@ -301,17 +301,34 @@ class FinanceViewModelTest {
         assertEquals(333L, model.state.value.budgetStatuses.single().allocatedMinor)
     }
 
-    @Test fun `expense categories follow account budget currency and incompatible selection resets`() {
+    @Test fun boundExpenseSelectsUsdAndShowsRubBudget() {
+        val usd = AccountEntity(2, "Доллары", "USD")
+        val budget = BudgetEntity(3, "Общие", "RUB")
+        val watches = CategoryEntity(4, "Часы", CategoryKind.EXPENSE, budgetId=3, debitAccountId=2)
+        val accounts = listOf(AccountEntity(1, "Карта", "RUB"), usd)
+        val state = FinanceUiState(accounts=accounts, allAccounts=accounts, expenseCategories=listOf(watches),
+            allCategories=listOf(watches), budgets=listOf(budget), allBudgets=listOf(budget))
+        val form = OperationFormState(accountId=1).choose(state, watches.id)
+        assertEquals(usd.id, form.accountId)
+        assertEquals(Exchange(usd, budget), form.exchange(state))
+        val purchase = LedgerEntryEntity(kind=EntryKind.EXPENSE, amountMinor=10000, accountId=2,
+            categoryId=4, occurredAt=0, budgetAmountMinor=925000, exchangeRate="92.5", budgetCurrency="RUB")
+        val report = budgetBreakdown(3, java.time.YearMonth.of(1970,1), listOf(watches), listOf(purchase), java.time.ZoneOffset.UTC)
+        assertEquals(925000L, report.categories.single().amountMinor)
+        assertEquals(10000L, report.entries.single().amountMinor)
+    }
+
+    @Test fun `expense categories support cross currency and source changes reset selection`() {
         val rubBudget=BudgetEntity(1,"RUB budget","RUB"); val usdBudget=BudgetEntity(2,"USD budget","USD")
         val rubCategory=CategoryEntity(10,"Еда",CategoryKind.EXPENSE,budgetId=1)
         val usdCategory=CategoryEntity(11,"Food",CategoryKind.EXPENSE,budgetId=2)
         val noBudgetCategory=CategoryEntity(12,"Подарки",CategoryKind.EXPENSE,budgetId=null)
         val state=FinanceUiState(loading=false,accounts=listOf(AccountEntity(1,"RUB","RUB"),AccountEntity(2,"USD","USD")),expenseCategories=listOf(rubCategory,usdCategory,noBudgetCategory),budgets=listOf(rubBudget,usdBudget))
         val rubForm=OperationFormState(EntryKind.EXPENSE,1,10)
-        assertEquals(listOf(10L,12L),rubForm.categories(state).map{it.id})
+        assertEquals(listOf(10L,11L,12L),rubForm.categories(state).map{it.id})
         val usdForm=rubForm.selectSource(2,state)
         assertNull(usdForm.categoryId)
-        assertEquals(listOf(11L,12L),usdForm.categories(state).map{it.id})
+        assertEquals(listOf(10L,11L,12L),usdForm.categories(state).map{it.id})
         assertTrue(EntryKind.EXPENSE in availableEntryKinds(state))
         assertTrue(EntryKind.EXPENSE in availableEntryKinds(state.copy(budgets=listOf(rubBudget),expenseCategories=listOf(usdCategory))))
     }
@@ -435,8 +452,8 @@ private class FakeStore : FinanceStore {
     override suspend fun createBudget(name:String,currency:String):Long { val id=(budgetList.size+1).toLong();budgetList+=BudgetEntity(id,name,currency);return id }
     override suspend fun allocate(budgetId:Long,month:YearMonth,amountMinor:Long){allocations[budgetId to month]=amountMinor}
     override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long): Long { val id=(accounts.size+1).toLong(); accounts += AccountEntity(id,name,currency.uppercase(),initialBalanceMinor); return id }
-    override suspend fun createCategory(name: String, kind: CategoryKind, budgetId:Long?, emoji:String): Long { val id=(categories.size+1).toLong(); categories += CategoryEntity(id,name,kind,budgetId=budgetId,emoji=emoji); return id }
-    override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String) { val index=categories.indexOfFirst{it.id==id}; categories[index]=categories[index].copy(name=name,budgetId=budgetId,emoji=emoji) }
+    override suspend fun createCategory(name: String, kind: CategoryKind, budgetId:Long?, emoji:String, debitAccountId: Long?): Long { val id=(categories.size+1).toLong(); categories += CategoryEntity(id,name,kind,budgetId=budgetId,emoji=emoji); return id }
+    override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?) { val index=categories.indexOfFirst{it.id==id}; categories[index]=categories[index].copy(name=name,budgetId=budgetId,emoji=emoji) }
     override suspend fun archiveAccount(id: Long, archived:Boolean) { val i=accounts.indexOfFirst{it.id==id}; accounts[i]=accounts[i].copy(archived=archived) }
     override suspend fun archiveCategory(id: Long, archived:Boolean) { val i=categories.indexOfFirst{it.id==id}; categories[i]=categories[i].copy(archived=archived) }
     override suspend fun archiveBudget(id: Long, archived:Boolean) { val i=budgetList.indexOfFirst{it.id==id}; budgetList[i]=budgetList[i].copy(archived=archived) }
@@ -444,7 +461,7 @@ private class FakeStore : FinanceStore {
     override suspend fun deleteCategory(id: Long) { categories.removeAll { it.id == id } }
     override suspend fun deleteBudget(id: Long) { budgetList.removeAll { it.id == id } }
     override suspend fun deleteEntry(id: Long) { entries.removeAll { it.id == id } }
-    override suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long): Long {
+    override suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long, rate: String?): Long {
         val index = entries.indexOfFirst { it.id == id }
         entries[index] = LedgerEntryEntity(id, kind, amountMinor, accountId, transferAccountId, categoryId, note, occurredAt)
         return id
@@ -460,7 +477,7 @@ private class FakeStore : FinanceStore {
     override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>?): String =
         FinanceReportExporter.export(analytics(range, accountIds), format)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long = add(EntryKind.INCOME,accountId,categoryId,null,amountMinor,note)
-    override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long = add(EntryKind.EXPENSE,accountId,categoryId,null,amountMinor,note)
+    override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?): Long = add(EntryKind.EXPENSE,accountId,categoryId,null,amountMinor,note)
     override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long = add(EntryKind.TRANSFER,fromAccountId,null,toAccountId,amountMinor,note)
     private fun add(kind:EntryKind,account:Long,category:Long?,target:Long?,amount:Long,note:String):Long { val id=(entries.size+1).toLong(); entries += LedgerEntryEntity(id,kind,amount,account,target,category,note); return id }
 }

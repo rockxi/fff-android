@@ -28,22 +28,25 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
     suspend fun deleteAccount(id: Long) = database.withTransaction {
         val account = requireNotNull(dao.account(id)) { "Account not found" }
         require(account.archived) { "Сначала переместите счёт в архив" }
+        require(dao.boundCategories(id) == 0) { "Сначала отвяжите счёт от категорий" }
         require(dao.accountUsage(id) == 0) { "Сначала удалите связанные операции" }
         require(dao.deleteAccount(id) == 1) { "Account not found" }
     }
 
-    suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long? = null, emoji: String = "🏷️"): Long {
+    suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long? = null, emoji: String = "🏷️", debitAccountId: Long? = null): Long {
+        validateDebitAccount(kind, debitAccountId)
         require(name.isNotBlank()) { "Category name is required" }
         val selected = budgetId?.let { requireNotNull(dao.budget(it)) { "Budget not found" } }
         require(selected?.archived != true) { "Нельзя выбрать архивный бюджет" }
         val normalizedEmoji = emoji.trim()
         require(validEmoji(normalizedEmoji)) { "Выберите один смайлик" }
-        return dao.insertCategory(CategoryEntity(name = name.trim(), kind = kind, budgetId = selected?.id, emoji = normalizedEmoji))
+        return dao.insertCategory(CategoryEntity(name = name.trim(), kind = kind, budgetId = selected?.id, emoji = normalizedEmoji, debitAccountId = debitAccountId))
     }
 
-    suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String) = database.withTransaction {
+    suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long? = null) = database.withTransaction {
         require(name.isNotBlank()) { "Введите название категории" }
         val category = requireNotNull(dao.category(id)) { "Категория не найдена" }
+        validateDebitAccount(category.kind, debitAccountId)
         require(!category.archived) { "Сначала верните категорию из архива" }
         val budget = budgetId?.let { requireNotNull(dao.budget(it)) { "Бюджет не найден" } }
         require(budget?.archived != true) { "Нельзя выбрать архивный бюджет" }
@@ -54,7 +57,13 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
                 "Валюта нового бюджета не совпадает с валютой существующих расходов"
             }
         }
-        require(dao.updateCategory(id, name.trim(), budgetId, normalizedEmoji) == 1) { "Категория не найдена" }
+        require(dao.updateCategory(id, name.trim(), budgetId, normalizedEmoji, debitAccountId) == 1) { "Категория не найдена" }
+    }
+
+    private suspend fun validateDebitAccount(kind: CategoryKind, id: Long?) {
+        if (id != null) require(kind == CategoryKind.EXPENSE && dao.account(id)?.archived == false) {
+            "Выберите активный счёт списания"
+        }
     }
 
     suspend fun createBudget(name: String, currency: String): Long {
@@ -133,12 +142,13 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         amountMinor: Long,
         note: String,
         occurredAt: Long,
+        rate: String? = null,
     ): Long = database.withTransaction {
         requireNotNull(dao.entry(id)) { "Операция не найдена" }
         deleteEntry(id)
         when (kind) {
             EntryKind.INCOME -> addIncome(accountId, categoryId, amountMinor, note, occurredAt)
-            EntryKind.EXPENSE -> addExpense(accountId, categoryId, amountMinor, note, occurredAt)
+            EntryKind.EXPENSE -> addCategorized(kind, accountId, categoryId, amountMinor, note, occurredAt, rate)
             EntryKind.TRANSFER -> transfer(accountId, requireNotNull(transferAccountId) { "Выберите счёт назначения" }, amountMinor, note, occurredAt)
         }
     }
@@ -149,8 +159,8 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
             accounts = dao.accounts(true).map { BackupAccount(it.id, it.name, it.currency, it.balanceMinor, it.archived, it.createdAt) },
             budgets = dao.budgets(true).map { BackupBudget(it.id, it.name, it.currency, it.archived) },
             allocations = dao.allocations().map { BackupAllocation(it.budgetId, it.month, it.amountMinor) },
-            categories = (dao.categories(CategoryKind.INCOME, true) + dao.categories(CategoryKind.EXPENSE, true)).map { BackupCategory(it.id, it.name, it.kind.name, it.archived, it.createdAt, it.budgetId, it.emoji) },
-            entries = dao.entries().map { BackupEntry(it.id, it.kind.name, it.amountMinor, it.accountId, it.transferAccountId, it.categoryId, it.note, it.occurredAt) },
+            categories = (dao.categories(CategoryKind.INCOME, true) + dao.categories(CategoryKind.EXPENSE, true)).map { BackupCategory(it.id, it.name, it.kind.name, it.archived, it.createdAt, it.budgetId, it.emoji, it.debitAccountId) },
+            entries = dao.entries().map { BackupEntry(it.id, it.kind.name, it.amountMinor, it.accountId, it.transferAccountId, it.categoryId, it.note, it.occurredAt, it.exchangeRate, it.budgetCurrency) },
         ))
     }
 
@@ -193,7 +203,8 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
         val categories = backup.categories.map {
             require(it.budgetId == null || it.budgetId in budgetIds) { "Категория ссылается на отсутствующий бюджет" }
             require(it.id != 0L && it.name.isNotBlank() && validEmoji(it.emoji)) { "Некорректная категория в копии" }
-            CategoryEntity(it.id, it.name.trim(), parseCategoryKind(it.kind), it.archived, it.createdAt, it.budgetId, it.emoji.trim())
+            require(it.debitAccountId == null || (it.kind == "EXPENSE" && it.debitAccountId in accountIds))
+            CategoryEntity(it.id, it.name.trim(), parseCategoryKind(it.kind), it.archived, it.createdAt, it.budgetId, it.emoji.trim(), it.debitAccountId)
         }
         val categoryIds = categories.map { it.id }.toSet()
         require(categoryIds.size == categories.size) { "Повторяющиеся категории в копии" }
@@ -216,10 +227,16 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
                     require(categoryId in categoryIds) { "Некорректная категория операции" }
                     val category = categoriesById.getValue(categoryId)
                     require(category.kind.name == kind.name) { "Тип категории операции не совпадает" }
-                    if (kind == EntryKind.EXPENSE && category.budgetId != null) require(budgetsById.getValue(category.budgetId).currency == accountsById.getValue(it.accountId).currency) { "Валюта бюджета операции не совпадает" }
+                    if (kind == EntryKind.EXPENSE && category.budgetId != null) require(budgetsById.getValue(category.budgetId).currency == (it.budgetCurrency ?: accountsById.getValue(it.accountId).currency)) { "Валюта бюджета операции не совпадает" }
                 }
             }
-            LedgerEntryEntity(it.id, kind, it.amountMinor, it.accountId, it.transferAccountId, it.categoryId, it.note, it.occurredAt)
+            require((it.exchangeRate == null) == (it.budgetCurrency == null))
+            if (it.budgetCurrency != null) {
+                require(kind == EntryKind.EXPENSE && it.categoryId != null)
+                require(normalizeCurrency(it.budgetCurrency) == it.budgetCurrency && it.budgetCurrency != accountsById.getValue(it.accountId).currency)
+            }
+            LedgerEntryEntity(it.id, kind, it.amountMinor, it.accountId, it.transferAccountId, it.categoryId,
+                it.note, it.occurredAt, it.exchangeRate, it.budgetCurrency, it.exchangeRate?.let { rate -> convertedMinor(it.amountMinor, rate) })
         }
         require(entries.map { it.id }.toSet().size == entries.size) { "Повторяющиеся операции в копии" }
         database.withTransaction {
@@ -235,27 +252,29 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
     suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String = "", occurredAt: Long = System.currentTimeMillis()): Long =
         addCategorized(EntryKind.INCOME, accountId, categoryId, amountMinor, note, occurredAt)
 
-    suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String = "", occurredAt: Long = System.currentTimeMillis()): Long =
-        addCategorized(EntryKind.EXPENSE, accountId, categoryId, amountMinor, note, occurredAt)
+    suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String = "",
+                           occurredAt: Long = System.currentTimeMillis(), rate: String? = null): Long = database.withTransaction {
+        val debit = categoryId?.let { dao.category(it)?.debitAccountId } ?: accountId
+        addCategorized(EntryKind.EXPENSE, debit, categoryId, amountMinor, note, occurredAt, rate)
+    }
 
-    private suspend fun addCategorized(kind: EntryKind, accountId: Long, categoryId: Long?, amountMinor: Long, note: String, occurredAt: Long): Long = database.withTransaction {
+    private suspend fun addCategorized(kind: EntryKind, accountId: Long, categoryId: Long?, amountMinor: Long,
+                                       note: String, occurredAt: Long, rate: String? = null): Long = database.withTransaction {
         require(amountMinor > 0) { "Amount must be positive" }
         val account = requireNotNull(dao.account(accountId)) { "Account not found" }
-        require(!account.archived) { "Account is archived" }
-        categoryId?.let {
-            val category = requireNotNull(dao.category(it)) { "Category not found" }
-            require(!category.archived && category.kind.name == kind.name) { "Category kind does not match entry" }
-            if (kind == EntryKind.EXPENSE && category.budgetId != null) {
-                val budget = requireNotNull(dao.budget(category.budgetId)) { "Budget not found" }
-                require(budget.currency == account.currency) { "Budget and account currencies must match" }
-            }
-        }
+        require(!account.archived) { "Счёт в архиве. Выберите другой счёт в настройках категории" }
+        val category = categoryId?.let { requireNotNull(dao.category(it)) { "Category not found" } }
+        if (category != null) require(!category.archived && category.kind.name == kind.name)
+        val budget = if (kind == EntryKind.EXPENSE) category?.budgetId?.let { requireNotNull(dao.budget(it)) } else null
+        val target = budget?.currency?.takeIf { it != account.currency }
+        val exchange = target?.let { requireNotNull(rate) { "Укажите курс обмена" }.trim().replace(',', '.') }
+        val converted = exchange?.let { convertedMinor(amountMinor, it) }
         val delta = if (kind == EntryKind.INCOME) amountMinor else -amountMinor
         val balance = try { Math.addExact(account.balanceMinor, delta) } catch (_: ArithmeticException) {
             throw IllegalArgumentException("Balance overflow")
         }
         dao.setBalance(accountId, balance)
-        dao.insertEntry(LedgerEntryEntity(kind = kind, amountMinor = amountMinor, accountId = accountId, categoryId = categoryId, note = note.trim(), occurredAt = occurredAt))
+        dao.insertEntry(LedgerEntryEntity(kind = kind, amountMinor = amountMinor, accountId = accountId, categoryId = categoryId, note = note.trim(), occurredAt = occurredAt, exchangeRate = exchange, budgetCurrency = target, budgetAmountMinor = converted))
     }
 
     suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String = "", occurredAt: Long = System.currentTimeMillis()): Long = database.withTransaction {
@@ -350,4 +369,12 @@ internal class FinanceRepository(private val database: FinanceDatabase) {
     }
 
     private companion object { const val MAX_BACKUP_CHARS = 16 * 1024 * 1024 }
+}
+
+internal fun convertedMinor(amount: Long, rate: String): Long {
+    require(rate.matches(Regex("[0-9]{1,12}([.,][0-9]{1,12})?"))) { "Укажите курс больше нуля, до 12 знаков после запятой" }
+    val decimal = rate.replace(',', '.').toBigDecimal()
+    val rounded = decimal.multiply(amount.toBigDecimal()).setScale(0, java.math.RoundingMode.HALF_UP)
+    require(rounded.signum() > 0 && rounded <= Long.MAX_VALUE.toBigDecimal()) { "Проверьте курс и сумму списания" }
+    return rounded.longValueExact()
 }

@@ -27,6 +27,34 @@ class FinanceRepositoryTest {
         repo = FinanceRepository(db)
     }
 
+    @Test fun foreignExpenseUsesBoundAccountAndHistoricalRate() = runBlocking {
+        val rub = repo.createAccount("Ежедневные", "RUB", 50000)
+        val usd = repo.createAccount("Валютный", "USD", 20000)
+        val budget = repo.createBudget("Семья", "RUB")
+        val month = YearMonth.of(2026, 12)
+        repo.allocate(budget, month, 1000000)
+        val category = repo.createCategory("Часы", CategoryKind.EXPENSE, budget, debitAccountId = usd)
+        val date = month.atDay(2).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        for (bad in listOf(null, "0", "-1", "1e99", "0.00000001")) {
+            assertFails { repo.addExpense(rub, category, 10000, occurredAt = date, rate = bad) }
+        }
+        repo.addExpense(rub, category, 10000, occurredAt = date, rate = "92,50")
+        assertEquals(50000L, repo.accounts().single { it.id == rub }.balanceMinor)
+        assertEquals(10000L, repo.accounts().single { it.id == usd }.balanceMinor)
+        assertEquals(75000L, repo.budgetStatus(budget, month, ZoneOffset.UTC).remainingMinor)
+        repo.restoreBackup(repo.exportBackup())
+        assertEquals(usd, repo.categories(CategoryKind.EXPENSE).single().debitAccountId)
+        val entry = repo.entries().single()
+        assertEquals("92.50", entry.exchangeRate)
+        assertEquals(925000L, entry.budgetAmountMinor)
+        assertFails { repo.updateEntry(entry.id, entry.kind, usd, category, null, 101, "", date, "0") }
+        val replacement = repo.updateEntry(entry.id, entry.kind, usd, category, null, 101, "", date, "90.5")
+        assertEquals(9141L, repo.budgetStatus(budget, month, ZoneOffset.UTC).spentMinor)
+        repo.deleteEntry(replacement)
+        assertEquals(20000L, repo.accounts().single { it.id == usd }.balanceMinor)
+        assertEquals(0L, repo.budgetStatus(budget, month, ZoneOffset.UTC).spentMinor)
+    }
+
     @After fun tearDown() = db.close()
 
     @Test fun accountAndCategoryCrudIncludingArchive() = runBlocking {
@@ -207,7 +235,7 @@ class FinanceRepositoryTest {
         helper.close()
 
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4).build()
+            .addMigrations(FinanceDatabase.MIGRATION_1_2, FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
         try {
             val dao = migrated.financeDao()
             assertEquals(900, dao.account(7)!!.balanceMinor)
@@ -527,7 +555,7 @@ class FinanceRepositoryTest {
         helper.writableDatabase
         helper.close()
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4).build()
+            .addMigrations(FinanceDatabase.MIGRATION_2_3, FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
         try {
             val migratedRepo = FinanceRepository(migrated)
             assertEquals("🏷️", migratedRepo.categories(CategoryKind.EXPENSE, true).single().emoji)
@@ -574,10 +602,12 @@ class FinanceRepositoryTest {
         helper.writableDatabase
         helper.close()
         val migrated = Room.databaseBuilder(context, FinanceDatabase::class.java, name)
-            .addMigrations(FinanceDatabase.MIGRATION_3_4).build()
+            .addMigrations(FinanceDatabase.MIGRATION_3_4, FinanceDatabase.MIGRATION_4_5).build()
         try {
             val migratedRepo = FinanceRepository(migrated)
             assertEquals(8L, migratedRepo.categories(CategoryKind.EXPENSE).single { it.id == 10L }.budgetId)
+            assertEquals(null, migratedRepo.entries().single().exchangeRate)
+            assertEquals(null, migratedRepo.categories(CategoryKind.EXPENSE).single().debitAccountId)
             assertEquals(11L, migratedRepo.entries().single().id)
             val noBudget = migratedRepo.createCategory("No budget", CategoryKind.EXPENSE, null, "🧾")
             assertEquals(null, migratedRepo.categories(CategoryKind.EXPENSE).single { it.id == noBudget }.budgetId)

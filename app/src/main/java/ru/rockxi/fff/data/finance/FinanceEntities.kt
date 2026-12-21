@@ -37,8 +37,9 @@ data class AccountEntity(
 
 @Entity(
     tableName = "categories",
-    foreignKeys = [ForeignKey(entity = BudgetEntity::class, parentColumns = ["id"], childColumns = ["budgetId"], onDelete = ForeignKey.RESTRICT)],
-    indices = [Index("budgetId")],
+    foreignKeys = [ForeignKey(entity = BudgetEntity::class, parentColumns = ["id"], childColumns = ["budgetId"], onDelete = ForeignKey.RESTRICT),
+        ForeignKey(entity = AccountEntity::class, parentColumns = ["id"], childColumns = ["debitAccountId"], onDelete = ForeignKey.RESTRICT)],
+    indices = [Index("budgetId"), Index("debitAccountId")],
 )
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -48,6 +49,7 @@ data class CategoryEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val budgetId: Long? = null,
     @ColumnInfo(defaultValue = "'🏷️'") val emoji: String = "🏷️",
+    val debitAccountId: Long? = null,
 )
 
 @Entity(
@@ -68,6 +70,9 @@ data class LedgerEntryEntity(
     val categoryId: Long? = null,
     val note: String = "",
     val occurredAt: Long = System.currentTimeMillis(),
+    val exchangeRate: String? = null,
+    val budgetCurrency: String? = null,
+    val budgetAmountMinor: Long? = null,
 )
 
 internal fun List<LedgerEntryEntity>.forAccounts(ids: Set<Long>?): List<LedgerEntryEntity> =

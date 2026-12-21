@@ -14,6 +14,7 @@ internal interface FinanceDao {
     @Query("SELECT * FROM accounts WHERE id = :id") suspend fun account(id: Long): AccountEntity?
     @Query("SELECT * FROM accounts WHERE (:includeArchived OR archived = 0) ORDER BY createdAt, id") suspend fun accounts(includeArchived: Boolean = false): List<AccountEntity>
     @Query("UPDATE accounts SET archived = :archived WHERE id = :id") suspend fun setAccountArchived(id: Long, archived: Boolean): Int
+    @Query("SELECT COUNT(*) FROM categories WHERE debitAccountId = :id") suspend fun boundCategories(id: Long): Int
     @Query("DELETE FROM accounts WHERE id = :id") suspend fun deleteAccount(id: Long): Int
     @Query("UPDATE accounts SET balanceMinor = :balance WHERE id = :id") suspend fun setBalance(id: Long, balance: Long): Int
 
@@ -27,15 +28,15 @@ internal interface FinanceDao {
     @Query("SELECT amountMinor FROM budget_allocations WHERE budgetId = :budgetId AND month = :month") suspend fun allocation(budgetId: Long, month: String): Long?
     @Query("DELETE FROM budget_allocations WHERE budgetId = :budgetId AND month = :month") suspend fun deleteAllocation(budgetId: Long, month: String): Int
     @Query("SELECT * FROM budget_allocations ORDER BY month, budgetId") suspend fun allocations(): List<BudgetAllocationEntity>
-    @Query("SELECT ledger_entries.amountMinor FROM ledger_entries INNER JOIN categories ON categories.id = ledger_entries.categoryId WHERE ledger_entries.kind = 'EXPENSE' AND categories.budgetId = :budgetId AND ledger_entries.occurredAt >= :from AND ledger_entries.occurredAt < :until")
+    @Query("SELECT COALESCE(ledger_entries.budgetAmountMinor, ledger_entries.amountMinor) FROM ledger_entries INNER JOIN categories ON categories.id = ledger_entries.categoryId WHERE ledger_entries.kind = 'EXPENSE' AND categories.budgetId = :budgetId AND ledger_entries.occurredAt >= :from AND ledger_entries.occurredAt < :until")
     suspend fun spentAmounts(budgetId: Long, from: Long, until: Long): List<Long>
 
     @Insert suspend fun insertCategory(category: CategoryEntity): Long
     @Query("SELECT * FROM categories WHERE id = :id") suspend fun category(id: Long): CategoryEntity?
     @Query("SELECT * FROM categories WHERE kind = :kind AND (:includeArchived OR archived = 0) ORDER BY name") suspend fun categories(kind: CategoryKind, includeArchived: Boolean = false): List<CategoryEntity>
     @Query("UPDATE categories SET archived = :archived WHERE id = :id") suspend fun setCategoryArchived(id: Long, archived: Boolean): Int
-    @Query("UPDATE categories SET name = :name, budgetId = :budgetId, emoji = :emoji WHERE id = :id") suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String): Int
-    @Query("SELECT DISTINCT accounts.currency FROM ledger_entries INNER JOIN accounts ON accounts.id = ledger_entries.accountId WHERE ledger_entries.categoryId = :id AND ledger_entries.kind = 'EXPENSE'")
+    @Query("UPDATE categories SET name = :name, budgetId = :budgetId, emoji = :emoji, debitAccountId = :debitAccountId WHERE id = :id") suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?): Int
+    @Query("SELECT DISTINCT COALESCE(ledger_entries.budgetCurrency, accounts.currency) FROM ledger_entries INNER JOIN accounts ON accounts.id = ledger_entries.accountId WHERE ledger_entries.categoryId = :id AND ledger_entries.kind = 'EXPENSE'")
     suspend fun categoryExpenseCurrencies(id: Long): List<String>
     @Query("DELETE FROM categories WHERE id = :id") suspend fun deleteCategory(id: Long): Int
 

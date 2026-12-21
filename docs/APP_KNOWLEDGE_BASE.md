@@ -26,16 +26,16 @@ Finance code is split into:
 - `data/finance/FinanceAnalytics.kt` — date presets, aggregate calculations and bounded CSV/JSON exports.
 - `data/finance/FinanceHarnessBridge.kt` — aggregate-only context passed to Harness on explicit opt-in.
 
-The database is `fff-finance.db` in application-private storage. Accounts hold the current balance. Income, expense and transfer entries update balances transactionally. A user-created category can belong to one budget or explicitly use `Без бюджета`; expense account currency must match the category budget currency when a budget is assigned. Categories without a budget stay available for every account currency, and their operations affect account balances and general analytics but never budget spending, allocation, remaining balance or budget details. Income and expense entry also offer the built-in `Вне бюджета` operation choice. It is stored as a null ledger `categoryId`, not as a fake category or budget. Monthly allocations are keyed by budget and `YYYY-MM`.
+The database is `fff-finance.db` in application-private storage. Accounts hold the current balance. Income, expense and transfer entries update balances transactionally. A user-created category can belong to one budget or explicitly use `Без бюджета`; expense categories optionally bind a debit account. Room migration 4→5 adds a nullable debit account and nullable purchase rate, budget currency and converted minor units. Cross-currency purchases require a positive decimal rate in budget units per account unit. Round once using HALF_UP. Account analytics retain original amounts. Budget totals and breakdowns use converted amounts. Backups accept older files without these fields and recompute converted amounts from the historical rate. Categories without a budget stay available for every account currency, and their operations affect account balances and general analytics but never budget spending, allocation, remaining balance or budget details. Income and expense entry also offer the built-in `Вне бюджета` operation choice. It is stored as a null ledger `categoryId`, not as a fake category or budget. Monthly allocations are keyed by budget and `YYYY-MM`.
 
 Archive is reversible and hides an object from normal pickers. Permanent deletion is explicit. Financial objects referenced by history must not disappear silently: delete the related operations first; deleting an operation reverses its balance effect transactionally.
 
-Categories have an emoji chosen from more than 150 distinct built-in choices. Active categories can be edited without changing their income/expense kind: name, emoji and budget are mutable. Moving an expense category with history is transactional and is accepted only when every linked expense account uses the destination budget currency. Archived budgets are never offered as edit targets.
+Categories have an emoji chosen from more than 150 distinct built-in choices. Active categories can be edited without changing their income/expense kind: name, emoji and budget are mutable. Moving an expense category with history is transactional and is accepted only when every historical expense has a stored or original amount in the destination currency. Archived budgets are never offered as edit targets.
 
 Opening the new-operation modal immediately focuses the amount field and requests
 the decimal keyboard. For income and expense operations, choosing a category is
 the final confirmation and saves immediately once amount/account validation
-passes; the optional comment therefore appears before the category grid. Transfers
+passes. Cross-currency expenses open a rate and confirmation dialog first. Transfers
 retain an explicit save action because their final selector is a destination
 account rather than a category. While a save is in flight, repeated submission
 and dismissal are disabled.

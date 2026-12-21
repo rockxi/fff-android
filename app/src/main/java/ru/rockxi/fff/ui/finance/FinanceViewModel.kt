@@ -47,8 +47,8 @@ internal interface FinanceStore {
     suspend fun createBudget(name: String, currency: String): Long
     suspend fun allocate(budgetId: Long, month: YearMonth, amountMinor: Long)
     suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long): Long
-    suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String): Long
-    suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String)
+    suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long?): Long
+    suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?)
     suspend fun archiveAccount(id: Long, archived: Boolean)
     suspend fun archiveCategory(id: Long, archived: Boolean)
     suspend fun archiveBudget(id: Long, archived: Boolean)
@@ -56,13 +56,13 @@ internal interface FinanceStore {
     suspend fun deleteCategory(id: Long)
     suspend fun deleteBudget(id: Long)
     suspend fun deleteEntry(id: Long)
-    suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long): Long
+    suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long, rate: String?): Long
     suspend fun exportBackup(output: OutputStream)
     suspend fun restoreBackup(input: InputStream)
     suspend fun analytics(range: FinanceAnalyticsRange, accountIds: Set<Long>? = null): FinanceAnalyticsReport
     suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>? = null): String
     suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long
-    suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String): Long
+    suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?): Long
     suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String): Long
 }
 
@@ -76,8 +76,8 @@ internal class RepositoryFinanceStore(private val repository: FinanceRepository)
     override suspend fun createBudget(name: String, currency: String) = repository.createBudget(name, currency)
     override suspend fun allocate(budgetId: Long, month: YearMonth, amountMinor: Long) = repository.allocate(budgetId, month, amountMinor)
     override suspend fun createAccount(name: String, currency: String, initialBalanceMinor: Long) = repository.createAccount(name, currency, initialBalanceMinor)
-    override suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String) = repository.createCategory(name, kind, budgetId, emoji)
-    override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String) = repository.updateCategory(id, name, budgetId, emoji)
+    override suspend fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long?) = repository.createCategory(name, kind, budgetId, emoji, debitAccountId)
+    override suspend fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long?) = repository.updateCategory(id, name, budgetId, emoji, debitAccountId)
     override suspend fun archiveAccount(id: Long, archived: Boolean) = repository.archiveAccount(id, archived)
     override suspend fun archiveCategory(id: Long, archived: Boolean) = repository.archiveCategory(id, archived)
     override suspend fun archiveBudget(id: Long, archived: Boolean) = repository.archiveBudget(id, archived)
@@ -85,14 +85,14 @@ internal class RepositoryFinanceStore(private val repository: FinanceRepository)
     override suspend fun deleteCategory(id: Long) = repository.deleteCategory(id)
     override suspend fun deleteBudget(id: Long) = repository.deleteBudget(id)
     override suspend fun deleteEntry(id: Long) = repository.deleteEntry(id)
-    override suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long) = repository.updateEntry(id, kind, accountId, categoryId, transferAccountId, amountMinor, note, occurredAt)
+    override suspend fun updateEntry(id: Long, kind: EntryKind, accountId: Long, categoryId: Long?, transferAccountId: Long?, amountMinor: Long, note: String, occurredAt: Long, rate: String?) = repository.updateEntry(id, kind, accountId, categoryId, transferAccountId, amountMinor, note, occurredAt, rate)
     override suspend fun exportBackup(output: OutputStream) = repository.exportBackup(output)
     override suspend fun restoreBackup(input: InputStream) = repository.restoreBackup(input)
     override suspend fun analytics(range: FinanceAnalyticsRange, accountIds: Set<Long>?) = repository.analytics(range, accountIds = accountIds)
     override suspend fun exportAnalytics(range: FinanceAnalyticsRange, format: FinanceReportExporter.Format, accountIds: Set<Long>?) =
         repository.exportAnalytics(range, format, accountIds = accountIds)
     override suspend fun addIncome(accountId: Long, categoryId: Long?, amountMinor: Long, note: String) = repository.addIncome(accountId, categoryId, amountMinor, note)
-    override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String) = repository.addExpense(accountId, categoryId, amountMinor, note)
+    override suspend fun addExpense(accountId: Long, categoryId: Long?, amountMinor: Long, note: String, rate: String?) = repository.addExpense(accountId, categoryId, amountMinor, note, rate = rate)
     override suspend fun transfer(fromAccountId: Long, toAccountId: Long, amountMinor: Long, note: String) = repository.transfer(fromAccountId, toAccountId, amountMinor, note)
 }
 
@@ -217,7 +217,7 @@ internal fun budgetBreakdown(
     }.sortedWith(compareByDescending<LedgerEntryEntity> { it.occurredAt }.thenByDescending { it.id })
     val grouped = matching.groupBy { it.categoryId }.mapNotNull { (id, values) ->
         byId[id]?.let { category ->
-            BudgetCategoryBreakdown(category, values.fold(0L) { total, entry -> saturatedAdd(total, entry.amountMinor) }, values)
+            BudgetCategoryBreakdown(category, values.fold(0L) { total, entry -> saturatedAdd(total, entry.budgetAmountMinor ?: entry.amountMinor) }, values)
         }
     }.sortedWith(compareByDescending<BudgetCategoryBreakdown> { it.amountMinor }.thenBy { it.category.name })
     return BudgetBreakdown(matching, grouped)
@@ -239,7 +239,7 @@ internal data class OperationFormState(
     val targetAccountId: Long? = null,
 ) {
     fun selectSource(id: Long?, state: FinanceUiState? = null): OperationFormState {
-        val selectedCategory = if (state == null || kind != EntryKind.EXPENSE || categoryId in expenseCategoriesFor(state, id).map { it.id }) categoryId else null
+        val selectedCategory = if (state == null || kind != EntryKind.EXPENSE || id == accountId) categoryId else null
         return copy(accountId = id, categoryId = selectedCategory, targetAccountId = null)
     }
     fun selectKind(value: EntryKind): OperationFormState = copy(kind = value, categoryId = null, targetAccountId = null)
@@ -252,9 +252,12 @@ internal data class OperationFormState(
 }
 
 internal fun expenseCategoriesFor(state: FinanceUiState, accountId: Long?): List<CategoryEntity> {
-    val currency = state.accounts.firstOrNull { it.id == accountId }?.currency ?: return emptyList()
-    val budgetIds = state.budgets.filter { it.currency == currency }.map { it.id }.toSet()
-    return state.expenseCategories.filter { it.budgetId == null || it.budgetId in budgetIds }
+    if (state.accounts.none { it.id == accountId }) return emptyList()
+    val budgetIds = state.budgets.map { it.id }.toSet()
+    return state.expenseCategories.filter { category ->
+        (category.budgetId == null || category.budgetId in budgetIds) &&
+            (category.debitAccountId == null || state.accounts.any { it.id == category.debitAccountId })
+    }
 }
 
 internal fun availableEntryKinds(state: FinanceUiState): Set<EntryKind> = buildSet {
@@ -387,12 +390,12 @@ internal class FinanceViewModel(
         launchAction(done = done) { store.createAccount(name, currency, amount); reloadCurrentState() }
     }
 
-    fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, done: (Boolean) -> Unit = {}) {
-        launchAction(done = done) { store.createCategory(name, kind, budgetId, emoji); reloadCurrentState() }
+    fun createCategory(name: String, kind: CategoryKind, budgetId: Long?, emoji: String, debitAccountId: Long? = null, done: (Boolean) -> Unit = {}) {
+        launchAction(done = done) { store.createCategory(name, kind, budgetId, emoji, debitAccountId); reloadCurrentState() }
     }
 
-    fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, done: (Boolean) -> Unit = {}) {
-        launchAction(done = done) { store.updateCategory(id, name, budgetId, emoji); reloadCurrentState() }
+    fun updateCategory(id: Long, name: String, budgetId: Long?, emoji: String, debitAccountId: Long? = null, done: (Boolean) -> Unit = {}) {
+        launchAction(done = done) { store.updateCategory(id, name, budgetId, emoji, debitAccountId); reloadCurrentState() }
     }
 
     fun createBudget(name: String, currency: String, done: (Boolean) -> Unit = {}) = launchAction(done = done) {
@@ -423,11 +426,11 @@ internal class FinanceViewModel(
     fun deleteBudget(id: Long) = launchAction { store.deleteBudget(id); reloadCurrentState() }
     fun deleteEntry(id: Long) = launchAction { store.deleteEntry(id); reloadCurrentState() }
 
-    fun updateEntry(entry: LedgerEntryEntity, kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetAccountId: Long?, note: String, occurredAt: Long, done: (Boolean) -> Unit = {}) {
+    fun updateEntry(entry: LedgerEntryEntity, kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetAccountId: Long?, note: String, occurredAt: Long, rate: String? = null, done: (Boolean) -> Unit = {}) {
         launchAction(done = done) {
             val source = requireNotNull(accountId) { "Выберите счёт" }
             val minor = requireNotNull(parseMoney(amount)) { "Введите корректную сумму" }
-            store.updateEntry(entry.id, kind, source, categoryId, targetAccountId, minor, note, occurredAt)
+            store.updateEntry(entry.id, kind, source, categoryId, targetAccountId, minor, note, occurredAt, rate)
             reloadCurrentState()
         }
     }
@@ -490,14 +493,14 @@ internal class FinanceViewModel(
         }
     }
 
-    fun addEntry(kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetId: Long?, note: String, done: (Boolean) -> Unit = {}) {
+    fun addEntry(kind: EntryKind, amount: String, accountId: Long?, categoryId: Long?, targetId: Long?, note: String, rate: String? = null, done: (Boolean) -> Unit = {}) {
         val minor = parseMoney(amount) ?: return invalid("Введите положительную сумму, например 1250,50", done)
         if (minor <= 0 || accountId == null) return invalid("Выберите счёт и укажите положительную сумму", done)
         if (kind == EntryKind.TRANSFER && targetId == null) return invalid("Выберите счёт назначения", done)
         launchAction(done = done) {
             when (kind) {
                 EntryKind.INCOME -> store.addIncome(accountId, categoryId, minor, note)
-                EntryKind.EXPENSE -> store.addExpense(accountId, categoryId, minor, note)
+                EntryKind.EXPENSE -> store.addExpense(accountId, categoryId, minor, note, rate)
                 EntryKind.TRANSFER -> store.transfer(accountId, targetId!!, minor, note)
             }
             reloadCurrentState()

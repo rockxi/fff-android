@@ -27,6 +27,34 @@ class FinanceRepositoryTest {
         repo = FinanceRepository(db)
     }
 
+    @Test fun editingExpenseCategoryKeepsOneDebitAndUpdatesBudgetConversion() = runBlocking {
+        val wallet = repo.createAccount("Кошелёк", "USDT", 10_000)
+        val cafe = repo.createCategory("Кафе", CategoryKind.EXPENSE)
+        val taxi = repo.createCategory("Такси", CategoryKind.EXPENSE)
+        val budget = repo.createBudget("Дом", "RUB")
+        val groceries = repo.createCategory("Продукты", CategoryKind.EXPENSE, budget)
+        val original = repo.addExpense(wallet, cafe, 100, "Чек", 123L)
+        suspend fun change(id: Long, category: Long?, rate: String? = null) =
+            repo.updateEntry(id, EntryKind.EXPENSE, wallet, category, null, 100, "Чек", 123L, rate)
+
+        val changed = change(original, taxi)
+        assertEquals(taxi, repo.entries().single().categoryId)
+        assertEquals(9_900L, repo.accounts().single().balanceMinor)
+
+        assertFails { change(changed, groceries) }
+        assertEquals(taxi, repo.entries().single().categoryId)
+        val budgeted = change(changed, groceries, "90,50")
+        assertEquals(groceries, repo.entries().single().categoryId)
+        assertEquals(9_050L, repo.entries().single().budgetAmountMinor)
+
+        change(budgeted, null)
+        val cleared = repo.entries().single()
+        assertEquals(null, cleared.categoryId)
+        assertEquals(null, cleared.budgetAmountMinor)
+        assertEquals(null, cleared.exchangeRate)
+        assertEquals(9_900L, repo.accounts().single().balanceMinor)
+    }
+
     @Test fun foreignExpenseUsesBoundAccountAndHistoricalRate() = runBlocking {
         val rub = repo.createAccount("Ежедневные", "RUB", 50000)
         val usd = repo.createAccount("Валютный", "USD", 20000)

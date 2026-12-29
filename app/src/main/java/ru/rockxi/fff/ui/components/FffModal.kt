@@ -1,18 +1,24 @@
 package ru.rockxi.fff.ui.components
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,8 +36,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -55,6 +63,12 @@ fun FffModal(
     dismissOnClickOutside: Boolean = dismissEnabled,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // On Android 15+ Compose measures a custom-width dialog against the edge-to-edge
+    // activity height, but Android places its window between the system bars.
+    val availableHeight = if (Build.VERSION.SDK_INT >= 35) {
+        val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+        LocalConfiguration.current.screenHeightDp.dp - insets.calculateTopPadding() - insets.calculateBottomPadding()
+    } else Dp.Unspecified
     Dialog(
         onDismissRequest = { if (dismissEnabled) onDismiss() },
         properties = DialogProperties(
@@ -66,6 +80,7 @@ fun FffModal(
         BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = availableHeight)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),

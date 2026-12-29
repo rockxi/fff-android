@@ -525,14 +525,29 @@ internal fun OperationFormState.choose(state: FinanceUiState, id: Long): Operati
     return copy(accountId = debit ?: accountId, categoryId = id)
 }
 
-@Composable private fun ExchangeField(exchange: Exchange, amount: String, rate: String, change: (String) -> Unit) {
+private fun Exchange.convert(amount: String, rate: String): Result<Long>? =
+    FinanceViewModel.parseMoney(amount, source.decimals)?.let { minor ->
+        runCatching { convertedMinor(minor, rate, sourceDecimals = source.decimals) }
+    }
+
+@Composable private fun ExchangeField(
+    exchange: Exchange,
+    amount: String,
+    rate: String,
+    conversion: Result<Long>?,
+    modifier: Modifier = Modifier,
+    submitted: Boolean = false,
+    change: (String) -> Unit,
+) {
     val (account, budget) = exchange
-    val minor = FinanceViewModel.parseMoney(amount, account.decimals)
-    val conversion = runCatching { convertedMinor(requireNotNull(minor), rate, sourceDecimals = account.decimals) }
     Text("${account.name} · $amount ${account.currency}", fontWeight = FontWeight.Bold)
     Field("Курс · ${budget.currency} за 1 ${account.currency}", rate, FffInputKind.MONEY,
-        error = if (rate.isNotEmpty() && minor != null) conversion.exceptionOrNull()?.message else null, onChange = change)
-    conversion.getOrNull()?.let {
+        modifier = modifier, error = when {
+            rate.isNotBlank() -> conversion?.exceptionOrNull()?.message
+            submitted -> "Укажите курс обмена"
+            else -> null
+        }, onChange = change)
+    conversion?.getOrNull()?.let {
         Text("Из бюджета «${budget.name}» · ${formatMoney(it, budget.currency)}", color = FffMint)
     }
 }
@@ -578,7 +593,7 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
         amountFocusRequester.requestFocus()
         keyboardController?.show()
     }
-    val amountError=if(submitted)moneyFieldError(amount,allowZero=false, decimals=state.digits(form.accountId)) else null;val accountError=if(submitted&&form.accountId==null)"Выберите счёт" else null;val categoryError:String?=null;val targetError=if(submitted&&form.kind==EntryKind.TRANSFER&&form.targetAccountId==null)"Выберите счёт назначения" else null
+    val amountError=if(submitted)moneyFieldError(amount,allowZero=false, decimals=state.digits(form.accountId)) else null;val accountError=if(submitted&&form.accountId==null)"Выберите счёт" else null;val targetError=if(submitted&&form.kind==EntryKind.TRANSFER&&form.targetAccountId==null)"Выберите счёт назначения" else null
     fun submit(categoryId: Long? = form.categoryId) {
         submitted=true
         val valid = moneyFieldError(amount,allowZero=false, decimals=state.digits(form.accountId))==null && form.accountId!=null &&
@@ -595,11 +610,12 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
         }
     }
     conversion?.let { exchange ->
+        val converted = exchange.convert(amount, rate)
         FffModal("Курс на момент покупки", { conversion = null; form = form.copy(accountId = previousAccount, categoryId = null) }, "Списать", { submit() },
-            confirmEnabled = !saving && runCatching { convertedMinor(requireNotNull(FinanceViewModel.parseMoney(amount, exchange.source.decimals)), rate, sourceDecimals = exchange.source.decimals) }.isSuccess,
+            confirmEnabled = !saving && converted?.isSuccess == true,
             dismissEnabled = !saving) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExchangeField(exchange, amount, rate) { rate = it }
+                ExchangeField(exchange, amount, rate, converted) { rate = it }
                 state.error?.let { Text(it, color = Color(0xFFFF8DA8)) }
             }
         }
@@ -618,7 +634,7 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
         if (form.kind == EntryKind.TRANSFER) TransferFields(state, form, amount, transferRate, targetError,
             { form = form.copy(targetAccountId = it) }, { transferRate = it })
         Field("Комментарий (необязательно)",note){note=it}
-        if(form.kind!=EntryKind.TRANSFER) CategoryTiles(state.accounts, cats, form.categoryId, categoryError, onOutOfBudget = { form=form.copy(categoryId=null); submit(null) }) { categoryId -> previousAccount = form.accountId; form=form.choose(state,categoryId); submit(categoryId) }
+        if(form.kind!=EntryKind.TRANSFER) CategoryTiles(state.accounts, cats, form.categoryId, showSelection = submitted, onOutOfBudget = { form=form.copy(categoryId=null); submit(null) }) { categoryId -> previousAccount = form.accountId; form=form.choose(state,categoryId); submit(categoryId) }
         if(state.error!=null) Text(state.error,color=Color(0xFFFF8DA8),fontSize=12.sp,lineHeight=17.sp)
     } }
 }
@@ -637,27 +653,35 @@ private fun OperationFormState.transferPair(state: FinanceUiState): TransferPair
     var note by remember(entry.id) { mutableStateOf(entry.note) }
     var date by remember(entry.id, zone) { mutableStateOf(java.time.Instant.ofEpochMilli(entry.occurredAt).atZone(zone).toLocalDate().toString()) }
     var submitted by remember(entry.id) { mutableStateOf(false) }
-    val amountError = if (submitted) moneyFieldError(amount, allowZero=false, decimals=state.digits(form.accountId)) else null
+    val rateFocus = remember { FocusRequester() }
+    val converted = exchange?.convert(amount, rate)
+    val amountError = moneyFieldError(amount, allowZero=false, decimals=state.digits(form.accountId))
     val dateError = if (submitted) operationDateError(date) else null
     val accountError = if (submitted && form.accountId == null) "Выберите счёт" else null
     val targetError = if (submitted && form.kind == EntryKind.TRANSFER && form.targetAccountId == null) "Выберите счёт назначения" else null
     FffModal("Редактировать операцию", dismiss, "Сохранить", {
         submitted = true
         if (amountError == null && operationDateError(date) == null && form.accountId != null && (form.kind != EntryKind.TRANSFER || form.targetAccountId != null)) {
+            if (exchange != null && converted?.isSuccess != true) {
+                rateFocus.requestFocus()
+                return@FffModal
+            }
             val localDate = java.time.LocalDate.parse(date)
             val oldTime = java.time.Instant.ofEpochMilli(entry.occurredAt).atZone(zone).toLocalTime()
             save(form.kind, amount, form.accountId, form.categoryId, form.targetAccountId, note, localDate.atTime(oldTime).atZone(zone).toInstant().toEpochMilli(), rate.takeIf { exchange != null || pair != null })
         }
     }) { Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(10.dp)) {
         ChoiceRow(listOf("Расход" to EntryKind.EXPENSE,"Доход" to EntryKind.INCOME,"Перевод" to EntryKind.TRANSFER), form.kind) { form = form.selectKind(it).selectSource(form.accountId, state) }
-        Field("Сумма", amount, FffInputKind.MONEY, error=amountError) { amount=it }
-        if (exchange != null) ExchangeField(exchange, amount, rate) { rate=it }
+        Field("Сумма", amount, FffInputKind.MONEY, error=amountError.takeIf { submitted }) { amount=it }
         Field("Дата (ГГГГ-ММ-ДД)", date, support="Например: 2026-09-11", error=dateError) { date=it }
         SelectList("Счёт", state.accounts, form.accountId, {it.id}, {"${it.name} · ${it.currency}"}, accountError) { form=form.selectSource(it,state) }
         if (form.kind == EntryKind.TRANSFER) TransferFields(state, form, amount, rate, targetError,
             { form = form.copy(targetAccountId = it) }, { rate = it })
         Field("Комментарий (необязательно)",note){note=it}
         if(form.kind!=EntryKind.TRANSFER) CategoryTiles(state.accounts, form.categories(state), form.categoryId, onOutOfBudget={form=form.copy(categoryId=null)}) { form=form.choose(state,it) }
+        if (exchange != null) {
+            ExchangeField(exchange, amount, rate, converted, Modifier.focusRequester(rateFocus), submitted) { rate = it }
+        }
         state.error?.let { Text(it,color=Color(0xFFFF8DA8),fontSize=12.sp) }
     } }
 }
@@ -705,23 +729,58 @@ internal val categoryEmoji = listOf(
     } }
 }
 
-@Composable private fun CategoryTiles(accounts: List<AccountEntity>, categories: List<CategoryEntity>, selected: Long?, error:String?=null,onOutOfBudget: () -> Unit,onSelect: (Long) -> Unit) = Column(Modifier.selectableGroup(),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Text("Категория", color=FffMuted, fontSize=12.sp)
+@Composable
+private fun CategoryTiles(
+    accounts: List<AccountEntity>,
+    categories: List<CategoryEntity>,
+    selected: Long?,
+    showSelection: Boolean = true,
+    onOutOfBudget: () -> Unit,
+    onSelect: (Long) -> Unit,
+) = Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Text("Категория", color = FffMuted, fontSize = 12.sp)
     val choices: List<CategoryEntity?> = listOf(null) + categories
-    choices.chunked(4).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-        row.forEach { category ->
-            val debit = category?.debitAccountId?.let { id -> accounts.find { it.id == id } }
-            val name = (category?.name ?: "Вне бюджета") + (debit?.let { " · ${it.currency}" } ?: "")
-            val emoji = category?.emoji ?: "🧾"
-            Surface(
-            modifier=Modifier.weight(1f).heightIn(min=80.dp).semantics { contentDescription = "Категория $name" }.selectable(selected=false,role=Role.RadioButton,onClick={dispatchCategoryChoice(category,onOutOfBudget,onSelect)}),
-            shape=RoundedCornerShape(14.dp),
-            color=FffSurface,
-            border=androidx.compose.foundation.BorderStroke(1.dp, if(category==null) FffMint.copy(alpha=.45f) else FffLine),
-        ) { Box { Column(Modifier.fillMaxWidth().padding(horizontal=4.dp, vertical=10.dp), horizontalAlignment=Alignment.CenterHorizontally) { Text(emoji,fontSize=30.sp);Text(name,fontSize=10.sp,maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center,modifier=Modifier.padding(top=4.dp)) } } } }
-        repeat(4-row.size) { Spacer(Modifier.weight(1f)) }
-    } }
-    error?.let { Text(it,color=Color(0xFFFF7C9B),fontSize=12.sp) }
+    choices.chunked(4).forEach { row ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            row.forEach { category ->
+                val debit = category?.debitAccountId?.let { id -> accounts.find { it.id == id } }
+                val name = (category?.name ?: "Вне бюджета") + (debit?.let { " · ${it.currency}" } ?: "")
+                // In an edit, null is a real choice. A new operation starts without a checked tile.
+                val checked = showSelection && category?.id == selected
+                Surface(
+                    modifier = Modifier.weight(1f).heightIn(min = 80.dp)
+                        .semantics { contentDescription = "Категория $name" }
+                        .selectable(selected = checked, role = Role.RadioButton) {
+                            dispatchCategoryChoice(category, onOutOfBudget, onSelect)
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (checked) FffMint.copy(alpha = .18f) else FffSurface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (checked) FffMint else FffLine),
+                ) {
+                    Box {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(category?.emoji ?: "🧾", fontSize = 30.sp)
+                            Text(
+                                name, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                        if (checked) {
+                            FffSelectionBadge(
+                                true, "$name выбрано",
+                                Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
+    }
 }
 
 internal fun dispatchCategoryChoice(category: CategoryEntity?, onOutOfBudget: () -> Unit, onSelect: (Long) -> Unit) {
